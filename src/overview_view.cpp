@@ -83,7 +83,7 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
         }
         return std::filesystem::path(".");
     }();
-    const auto rows = sources.size() + 1;  // Storage sources plus the large-file finder.
+    const auto rows = sources.size() + 2;  // Sources, installed software, and large files.
     std::size_t current = 0;
     for (;;) {
         int height, width;
@@ -103,6 +103,10 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
                 std::string usage_text(ui::overview_usage_width, ' ');
                 std::string text;
                 if (i == sources.size()) {
+                    text = tr("source.installed_software");
+                    text += "  ";
+                    text += tr("installed.overview_hint");
+                } else if (i == sources.size() + 1) {
                     text = tr("source.large_files");
                     text += "  ";
                     text += home.native();
@@ -164,6 +168,9 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
         case '\r':
         case '\n':
             if (current == sources.size()) {
+                return OverviewChoice{OverviewChoice::Kind::installed_software, 0};
+            }
+            if (current == sources.size() + 1) {
                 return OverviewChoice{OverviewChoice::Kind::large_files, 0};
             }
             if (!sources.empty()) {

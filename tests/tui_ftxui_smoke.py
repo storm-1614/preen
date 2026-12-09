@@ -129,7 +129,7 @@ def help_prompt(binary, root):
     master, process = open_terminal([binary], environment)
     try:
         expect_output(master, b"Trash")
-        os.write(master, b"j" * 64 + b"k\r")
+        os.write(master, b"j" * 64 + b"kk\r")
         if expect_any(master, [b"Trash locations", b"Newest deletions first"]) == b"Trash locations":
             os.write(master, b"\r")
             expect_output(master, b"Newest deletions first")
@@ -484,7 +484,7 @@ def trash(binary, root):
     )
     try:
         expect_output(master, b"Trash")
-        os.write(master, b"j" * 64 + b"k\r")
+        os.write(master, b"j" * 64 + b"kk\r")
         if expect_any(master, [b"Trash locations", b"Newest deletions first"]) == b"Trash locations":
             os.write(master, b"\r")
             expect_output(master, b"Newest deletions first")

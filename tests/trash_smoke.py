@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as directory:
         os.close(slave)
         try:
             expect_output(master, b"Trash")
-            os.write(master, b"j" * 64 + b"k\r")
+            os.write(master, b"j" * 64 + b"kk\r")
             if expect_any(master, [b"Trash locations", b"Newest deletions first"]) == b"Trash locations":
                 os.write(master, b"\r")
                 expect_output(master, b"Newest deletions first")

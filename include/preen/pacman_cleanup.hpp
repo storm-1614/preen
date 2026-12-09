@@ -53,6 +53,7 @@ struct PacmanCleanupReport {
     std::string error;
 };
 
+[[nodiscard]] bool valid_package_name(std::string_view name);
 [[nodiscard]] CommandOutput run_pacman_command(std::span<const std::string> arguments, bool interactive);
 [[nodiscard]] PacmanDirectories pacman_directories(const PacmanRunner& run = run_pacman_command);
 [[nodiscard]] PacmanPlan preview_pacman(const PacmanRunner& run = run_pacman_command);

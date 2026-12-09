@@ -13,6 +13,7 @@ add_library(preen_core
     src/large_files.cpp
     src/cache_cleanup.cpp
     src/pacman_cleanup.cpp
+    src/installed_packages.cpp
     src/journal_cleanup.cpp
     src/process.cpp
     src/byte_size.cpp
@@ -37,7 +38,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/journal_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -93,6 +94,9 @@ if(BUILD_TESTING)
     add_executable(pacman_test tests/pacman_test.cpp)
     target_link_libraries(pacman_test PRIVATE preen_core)
     add_test(NAME pacman_cleanup COMMAND pacman_test)
+    add_executable(installed_packages_test tests/installed_packages_test.cpp)
+    target_link_libraries(installed_packages_test PRIVATE preen_core)
+    add_test(NAME installed_packages COMMAND installed_packages_test)
     add_executable(journal_test tests/journal_test.cpp)
     target_link_libraries(journal_test PRIVATE preen_core)
     add_test(NAME journal_cleanup COMMAND journal_test)
@@ -109,6 +113,13 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test>)
         add_test(NAME pacman_terminal_authorization_english COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test> english)
+        add_executable(installed_software_view_test tests/installed_software_view_test.cpp
+            src/installed_software_view.cpp)
+        target_include_directories(installed_software_view_test PRIVATE src)
+        target_link_libraries(installed_software_view_test PRIVATE preen_core PkgConfig::NCURSESW)
+        add_test(NAME installed_software_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_software_auth_smoke.py
+            $<TARGET_FILE:installed_software_view_test>)
         add_executable(journal_view_test tests/journal_view_test.cpp src/journal_view.cpp)
         target_include_directories(journal_view_test PRIVATE src)
         target_link_libraries(journal_view_test PRIVATE preen_core PkgConfig::NCURSESW)

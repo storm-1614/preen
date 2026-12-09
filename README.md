@@ -10,6 +10,7 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 - **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash. A SQLite index makes reopening the finder and changing the threshold or filter instant; the index is loaded into memory on first use and kept until preen exits, while SQLite remains the durable store. Press `r` to refresh it.
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
+- **Installed software and disuse candidates.** Open **Installed software** from the storage overview to inspect explicitly installed packages, their installed size, and the latest access time found on their usage-relevant files. Packages unused for at least the selected period (90, 180, 365, or 730 days) can be reviewed and removed one by one. Every removal runs `sudo` and the fixed command `pacman -R`; dependencies are not removed, and Pacman preserves modified configuration files as `.pacsave`.
 - **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. Other files under `/var/log` stay read-only. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 - **Trash.** Browse the home trash or a trash on any mounted volume, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
 - **Editable rules.** Add or change TOML rules and restart the app to load them. The interface shows disk usage separately from the estimated space a cleanup can reclaim.
@@ -24,7 +25,7 @@ On Arch Linux, install the build dependencies:
 sudo pacman -S --needed base-devel cmake ninja ncurses sqlite tomlplusplus
 ```
 
-Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install, and also authenticates through `sudo`. Launch preen itself as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
+Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install, and also authenticates through `sudo`. Installed-software removal uses `sudo` and `pacman -R`; preen never runs those privileged commands itself. Launch preen as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
 
 From the repository root:
 
@@ -84,7 +85,7 @@ and `s` toggles size/name sorting.
 | `n` / `N` | Jump to the next / previous match |
 | `s` | Toggle sorting by size or name |
 | `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
-| `[` / `]` | Lower or raise the retention count in Pacman cleanup, or the large-file threshold |
+| `[` / `]` | Lower or raise the retention count in Pacman cleanup, the large-file threshold, or the unused-package period |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
@@ -99,7 +100,7 @@ The original ncurses key bindings remain available with `--ui=ncurses` or
 | `Enter` | Open a category, directory, file details, or a package's candidate list |
 | `Space` | Select a marked item or toggle a cleanup candidate |
 | `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
-| `[` / `]` | Lower or raise the retention count in Pacman cleanup, or the large-file threshold |
+| `[` / `]` | Lower or raise the retention count in Pacman cleanup, the large-file threshold, or the unused-package period |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
@@ -111,6 +112,14 @@ Selecting a folder selects only files matched by a cleanup rule. For application
 Select **Large files** in the storage overview, alongside the cache, log, temporary-file, and trash entries, to scan your home directory. Results are regular files at or above the selected threshold, ranked by allocated space; symbolic links are not followed and other mounted filesystems are skipped.
 
 The first scan stores files at or above 16 MiB in `$XDG_CACHE_HOME/preen/large-files.sqlite3` (default `~/.cache/preen/large-files.sqlite3`). Reopening the screen, changing the threshold, or applying a filter queries this index instead of rescanning the filesystem; press `r` to refresh it. The index records file identity for the safety checks used when moving files to the trash. Within one preen process the full index is loaded into memory once on first use and reused until exit; the SQLite file remains for the next run. Refreshing still walks and stats the filesystem, but only changed rows are written to SQLite and only changed entries are applied to the in-memory index. Use `[` / `]` to lower or raise the threshold (16 MiB to 4 GiB), `/` to filter by a path glob or substring, `Enter` for file details, `e` for read errors, and `r` to refresh the index. Press `Space` to select files, `a` to select all or clear, and `d` to review; press `y` on the confirmation screen to move the selected files into the home trash. Before moving, preen rechecks each file's identity and refuses symbolic links, directories, changed files, paths outside the scanned root, and files already inside the trash. Moving a file into the trash does not free disk space until the trash is emptied from the Home trash screen. The default threshold is 64 MiB and the screen keeps the largest 200 matches.
+
+### Installed software
+
+Select **Installed software** in the storage overview to open the installed-software screen. It reads Pacman's local `desc` and `files` databases directly and asks `pacman -Qeq` which packages were explicitly installed. Dependencies are not offered for removal. Each row shows the package's installed size and the most recent access time found on its executables, shared libraries, configuration files, or a small data package's files. `[` / `]` switches the disuse period between 90, 180, 365, and 730 days, and `/` filters by package name. Large icon, documentation, and header trees are not fully scanned; if preen cannot establish usage evidence, it reports the package as unknown rather than unused.
+
+A package is selectable only when it is explicitly installed, not required by another installed package, not one of the protected system packages, not currently running, and has access-time evidence older than the selected period. Packages that are running or lack usable access-time evidence are shown but cannot be selected. Keyrings, mirrorlists, kernel firmware, and boot-critical packages are protected even if their access times are old. This matters on filesystems mounted with `noatime`: preen never guesses that silence means disuse. Access times are evidence, not an audit trail; backup, indexing, or antivirus tools that read a package's files can also update them. Running-process detection reads `/proc` and is best-effort because another user's process may not expose its executable; close the software and review the confirmation list before removing it.
+
+Press `d` to review the exact package list, then `y` to authenticate with `sudo`. Removal uses the fixed command `sudo -- /usr/bin/pacman -R --noconfirm -- <packages>`. It removes only the selected packages, does not recursively remove dependencies or orphans, and leaves Pacman's normal backup handling in place; modified configuration files are saved as `.pacsave`. preen re-reads the package database and access times first; if a package was reinstalled, became required by another package, or shows newer usage evidence, the plan is rejected and the refreshed list must be reviewed again. The report counts packages verified as no longer installed after `pacman` exits.
 
 ### System logs
 
@@ -142,7 +151,7 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 
 ## TODO
 
-- [ ] Report installed software disk usage and show candidates for disuse when usage evidence is available.
+- [x] Report installed software disk usage and show candidates for disuse when usage evidence is available.
 - [x] Add large-file discovery with size-ranked results and path filters.
 - [ ] Add a Qt GUI with a Filelight-style interactive disk usage view.
 - [x] Broaden application and development cache coverage.

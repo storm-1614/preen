@@ -314,6 +314,10 @@ int run_ncurses(const std::optional<std::filesystem::path>& directory) {
             preen::terminal::show_large_files(home);
             continue;
         }
+        if (choice->kind == preen::terminal::OverviewChoice::Kind::installed_software) {
+            (void)preen::terminal::show_installed_software();
+            continue;
+        }
         const auto selected = choice->source;
         if (sources[selected].category == DiskCategory::trash) {
             const auto roots = preen::discover_trash_roots();

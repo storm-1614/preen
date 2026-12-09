@@ -53,13 +53,6 @@ std::vector<std::string> paccache_arguments(const PacmanPlan& plan, bool interac
     return arguments;
 }
 
-bool valid_package_name(std::string_view name) {
-    constexpr std::string_view characters =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+-";
-    return !name.empty() && name.front() != '-' && name.front() != '.' &&
-           name.find_first_not_of(characters) == std::string_view::npos;
-}
-
 std::string package_name(std::string_view archive) {
     const auto extension = archive.rfind(".pkg.tar");
     if (extension == archive.npos) {
@@ -82,6 +75,13 @@ std::string package_name(std::string_view archive) {
 }
 
 }  // namespace
+
+bool valid_package_name(std::string_view name) {
+    constexpr std::string_view characters =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+-";
+    return !name.empty() && name.front() != '-' && name.front() != '.' &&
+           name.find_first_not_of(characters) == std::string_view::npos;
+}
 
 CommandOutput run_pacman_command(std::span<const std::string> arguments, bool interactive) {
     if (arguments.empty()) {
