@@ -1,0 +1,97 @@
+name: CI
+
+# preen targets Arch Linux, so build and test in an Arch container instead of
+# approximating the dependency set on the Ubuntu runner image.
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (Arch Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            ca-certificates cmake git ninja ncurses python sqlite tomlplusplus tzdata
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests as an unprivileged user
+        run: |
+          # The application is meant to run as a normal user. Running the
+          # suite as root would skip permission checks and make the read-only
+          # log cleanup test exercise the privileged path.
+          chown -R -h nobody:nobody build
+          setpriv --reuid=nobody --regid=nobody --clear-groups \
+            env HOME=/tmp TMPDIR=/tmp \
+            ctest --test-dir "$GITHUB_WORKSPACE/build" \
+              --output-on-failure --timeout 180 --no-tests=error
+
+  sanitizers:
+    name: Memory safety (ASan + UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: archlinux:base-devel
+    env:
+      # LeakSanitizer is disabled because it needs ptrace, which the container
+      # runtime blocks for unprivileged processes. ASan still checks buffer
+      # overflows, use-after-free, double-free, and other memory errors.
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:strict_string_checks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            ca-certificates clang cmake git ninja ncurses python sqlite tomlplusplus tzdata
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure with sanitizers
+        run: |
+          cmake -S . -B build-sanitize -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-sanitize --parallel
+
+      - name: Run tests under sanitizers
+        run: |
+          chown -R -h nobody:nobody build-sanitize
+          setpriv --reuid=nobody --regid=nobody --clear-groups \
+            env HOME=/tmp TMPDIR=/tmp \
+              ASAN_OPTIONS="$ASAN_OPTIONS" \
+              UBSAN_OPTIONS="$UBSAN_OPTIONS" \
+            ctest --test-dir "$GITHUB_WORKSPACE/build-sanitize" \
+              --output-on-failure --timeout 300 --no-tests=error
