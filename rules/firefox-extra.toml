@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "firefox-runtime-cache"
+label = "Firefox startup and shader caches"
+root = "mozilla/firefox"
+directories = ['.+/startupCache', '.+/shader-cache', '.+/thumbnails', '.+/cache2/doomed']
+
+[labels]
+zh = "Firefox 启动与着色器缓存"

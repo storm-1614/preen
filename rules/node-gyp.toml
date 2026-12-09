@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "node-gyp-headers"
+label = "node-gyp header cache"
+root = "node-gyp"
+directories = ['.']
+
+[labels]
+zh = "node-gyp 头文件缓存"

@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "ccache-cache"
+label = "ccache compiler cache"
+root = "ccache"
+directories = ['.']
+
+[labels]
+zh = "ccache 编译缓存"

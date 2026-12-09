@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "ruff-cache"
+label = "Ruff cache"
+root = "ruff"
+directories = ['.']
+
+[labels]
+zh = "Ruff 缓存"

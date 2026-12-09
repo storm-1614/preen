@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "pip-cache"
+label = "pip download and wheel cache"
+root = "pip"
+directories = ['.']
+
+[labels]
+zh = "pip 下载与 wheel 缓存"

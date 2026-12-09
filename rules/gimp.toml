@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "gimp-cache"
+label = "GIMP brush and tool cache"
+root = "gimp"
+directories = ['.']
+
+[labels]
+zh = "GIMP 画笔与工具缓存"

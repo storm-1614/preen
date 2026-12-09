@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "composer-cache"
+label = "Composer package cache"
+root = "composer"
+directories = ['.']
+
+[labels]
+zh = "Composer 包缓存"

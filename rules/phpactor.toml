@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "phpactor-index"
+label = "Phpactor index cache"
+root = "phpactor"
+directories = ['.']
+
+[labels]
+zh = "Phpactor 索引缓存"

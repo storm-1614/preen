@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "go-build-cache"
+label = "Go build cache"
+root = "go-build"
+directories = ['.']
+
+[labels]
+zh = "Go 构建缓存"

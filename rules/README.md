@@ -4,7 +4,7 @@
 
 ## 应用缓存
 
-每个文件声明一条规则，例如：
+每条规则声明一个 TOML 文件，`type` 决定候选是单个文件还是整个目录。文件规则示例：
 
 ```toml
 version = 1
@@ -20,12 +20,60 @@ companion_suffix = ".sig"
 
 - `id` 在规则目录内唯一，`label` 是清理确认清单里的默认名称。可在文件末尾的 `[labels]` 表提供额外语言，例如 [Yay 规则](yay.toml) 中的 `zh`。
 - `root` 是相对用户缓存根目录的字面路径。例如 `example` 对应 `$XDG_CACHE_HOME/example`，默认使用 `~/.cache/example`。
-- `directories` 中每项从 `root` 开始，按斜杠拆成目录分量，每一分量做整串 ECMAScript 正则匹配。`"."` 表示直接匹配规则根目录中的文件。
+- `directories` 中每项从 `root` 开始，按斜杠拆成目录分量，每一分量做整串 ECMAScript 正则匹配。`"."` 表示规则根目录本身；文件规则在此查找文件，目录规则在此捕获目录。
 - `file_pattern` 对候选文件名做整串匹配。正则通常使用 TOML 单引号字符串，以原样保留反斜杠。
 - `required_file` 和 `companion_suffix` 是可选项。前者要求候选目录里存在指定的普通文件，后者允许同目录下已有匹配文件的附属文件，例如 `.sig`。
-- 同一路径命中多个规则时只列一次，采用按文件名排序后最先匹配的规则标签。
+- 同一路径命中多个文件规则时只列一次，采用按文件名排序后最先匹配的规则标签。目录规则先于文件规则应用。
 
 绝对路径、越界路径、未知字段、无效表达式或重复规则 ID 会报告规则文件错误。执行时仍按用户确认的候选清单复查文件身份和权限。
+
+## 目录清理
+
+目录规则把匹配到的目录本身作为一条候选，适合构建缓存这类“整个目录都可以重建”的位置。勾选一条候选会递归清理目录内容，只保留 `keep` 中列出的顶层名称。
+
+```toml
+version = 1
+type = "directories"
+id = "yay-build-dirs"
+label = "Yay build directories (keep PKGBUILD)"
+root = "yay"
+directories = ['.+']
+required_file = "PKGBUILD"
+keep = ["PKGBUILD"]
+
+[labels]
+zh = "Yay 构建目录（保留 PKGBUILD）"
+```
+
+- `directories` 完全匹配的目录成为候选，例如 `yay/example`；不会把目录里的文件逐条列出。`"."` 表示规则根目录本身。
+- `required_file` 与文件规则相同：候选目录内必须存在该普通文件才会列出。
+- `keep` 可选，列出候选目录顶层要保留的文件或目录名。名称不能包含斜杠，也不能重复。省略或留空时，清理会连同候选目录本身一起删除。
+- 预计释放量按递归分配空间计算，排除 `keep` 项；同一硬链接只计一次。
+- 预览会记录目录树快照。执行前重新测量；目录身份、条目或元数据变化时跳过。递归删除不跟随符号链接，也不跨设备。
+- 同一目录同时命中目录规则和文件规则时，目录规则优先，内部文件不会重复列为候选。
+
+## 内置规则覆盖
+
+`rules/` 现在覆盖以下常见用户缓存。规则只匹配各软件公开的缓存目录，不匹配配置、历史、Cookie、会话、密钥或用户文档。当前根目录固定为 `$XDG_CACHE_HOME`（默认 `~/.cache`）；位于 `~/.config`、`~/.npm`、`~/.gradle` 等目录的缓存不在这些规则范围内。
+
+| 类别 | 覆盖内容 |
+| --- | --- |
+| 浏览器 | Firefox 与 Thunderbird 的 `cache2`、`startupCache`、`shader-cache`、缩略图；Chromium、Chrome、Brave、Vivaldi、Edge、Opera 和 Chromium headless 的 `Cache_Data`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnCache`、`Media Cache`、`Service Worker/CacheStorage`。 |
+| 包与构建工具 | pip、uv、pnpm、Yarn、Electron、electron-builder、node-gyp、Go build、ccache、sccache、clangd 索引、VS Code C++ IntelliSense、pre-commit、Ruff、mypy、Deno、Composer、vcpkg。 |
+| 开发、测试与模型 | Playwright 浏览器、Selenium 驱动、Hugging Face `hub`、PyTorch、Whisper、Phpactor 索引。 |
+| 桌面与图形 | Fontconfig、GStreamer 注册表、Mesa 着色器缓存、Blender 着色器与资产索引、Kdenlive 代理与缩略图、GIMP、VLC 封面、mpv 编译着色器。 |
+| 应用与运行时 | Flatpak 仓库摘要、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存。 |
+| AUR 助手 | Yay 和 Paru 的构建目录；保留 `PKGBUILD`，删除源码、工作树和安装包。 |
+
+使用注意：
+
+- 工具缓存应在对应程序空闲时清理。`uv`、`pip`、`go`、`ccache` 等工具在运行中可能正在写入缓存；先结束相关命令或构建。
+- 目录规则会直接删除缓存目录，相关软件会在下次启动时重建。部分工具也提供原生命令（例如 `pip cache purge`、`uv cache clean`、`go clean -cache`），效果与删除对应目录相同。
+- 模型与下载缓存（Hugging Face、PyTorch、Whisper、Playwright、Electron 等）删除后需要重新下载。
+- `spotify-data` 规则会删除 Spotify 音频缓存，包括离线下载内容；离线歌曲需要重新下载。
+- Hugging Face 规则只清理 `hub`，不会删除 `~/.cache/huggingface/token` 中的登录凭据。
+
+参考：[XDG Base Directory](https://specifications.freedesktop.org/basedir-spec/latest/)、[pip caching](https://pip.pypa.io/en/stable/topics/caching/)、[uv caching](https://docs.astral.sh/uv/concepts/cache/)、[Chromium user data directory](https://chromium.googlesource.com/chromium/src/+/main/docs/user_data_dir.md)。
 
 ## Pacman
 

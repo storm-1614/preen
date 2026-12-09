@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "huggingface-models"
+label = "Hugging Face model and dataset cache"
+root = "huggingface"
+directories = ['hub']
+
+[labels]
+zh = "Hugging Face 模型与数据集缓存"

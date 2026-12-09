@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "vscode-cpptools-cache"
+label = "VS Code C++ IntelliSense cache"
+root = "vscode-cpptools"
+directories = ['.']
+
+[labels]
+zh = "VS Code C++ IntelliSense 缓存"

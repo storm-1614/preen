@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "gstreamer-registry"
+label = "GStreamer plugin registry"
+root = "gstreamer-1.0"
+directories = ['.']
+
+[labels]
+zh = "GStreamer 插件注册表"

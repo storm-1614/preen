@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "pre-commit-envs"
+label = "pre-commit environment cache"
+root = "pre-commit"
+directories = ['.']
+
+[labels]
+zh = "pre-commit 环境缓存"

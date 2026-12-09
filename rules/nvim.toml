@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "nvim-luac"
+label = "Neovim compiled Lua cache"
+root = "nvim"
+directories = ['luac']
+
+[labels]
+zh = "Neovim 编译 Lua 缓存"

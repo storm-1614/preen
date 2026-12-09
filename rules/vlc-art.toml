@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "vlc-art-cache"
+label = "VLC artwork cache"
+root = "vlc"
+directories = ['art']
+
+[labels]
+zh = "VLC 封面缓存"

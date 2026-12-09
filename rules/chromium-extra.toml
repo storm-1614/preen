@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "chromium-code-gpu-cache"
+label = "Chromium code and GPU caches"
+root = "chromium"
+directories = ['(Default|Guest Profile|System Profile|Profile [0-9]+)/Code Cache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/GPUCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/ShaderCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/GrShaderCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/DawnCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Media Cache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Service Worker/CacheStorage']
+
+[labels]
+zh = "Chromium 代码与 GPU 缓存"

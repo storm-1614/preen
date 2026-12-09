@@ -12,6 +12,12 @@ struct CleanupCandidate {
     std::filesystem::path relative_path;
     std::uint64_t estimated_bytes;
     std::string rule_label;
+    // Directory candidates are cleaned as a tree. Everything below the
+    // directory is removed except the top-level names in `keep`; an empty
+    // `keep` removes the directory itself as well.
+    bool directory = false;
+    std::string required_file;
+    std::vector<std::string> keep;
 };
 
 enum class CleanupState { removed, skipped, failed };
@@ -44,6 +50,9 @@ private:
         std::int64_t size;
         std::int64_t changed_seconds;
         std::int64_t changed_nanoseconds;
+        bool directory = false;
+        std::uint64_t tree_entries = 0;
+        std::uint64_t tree_signature = 0;
     };
 
     std::filesystem::path root_;

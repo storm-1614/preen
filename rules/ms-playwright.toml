@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "playwright-browsers"
+label = "Playwright browser cache"
+root = "ms-playwright"
+directories = ['.']
+
+[labels]
+zh = "Playwright 浏览器缓存"

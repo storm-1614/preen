@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "blender-cache"
+label = "Blender shader and asset index cache"
+root = "blender"
+directories = ['gl-shader-cache', 'asset-library-indices']
+
+[labels]
+zh = "Blender 着色器与资产索引缓存"

@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "mypy-cache"
+label = "mypy cache"
+root = "mypy"
+directories = ['.']
+
+[labels]
+zh = "mypy 缓存"

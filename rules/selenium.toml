@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "selenium-drivers"
+label = "Selenium driver cache"
+root = "selenium"
+directories = ['.']
+
+[labels]
+zh = "Selenium 驱动缓存"

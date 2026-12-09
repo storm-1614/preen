@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "whisper-models"
+label = "Whisper model cache"
+root = "whisper"
+directories = ['.']
+
+[labels]
+zh = "Whisper 模型缓存"

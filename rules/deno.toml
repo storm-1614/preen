@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "deno-cache"
+label = "Deno module and compile cache"
+root = "deno"
+directories = ['.']
+
+[labels]
+zh = "Deno 模块与编译缓存"

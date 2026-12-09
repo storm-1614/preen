@@ -88,30 +88,12 @@ std::string localized_label(const toml::table& table, const fs::path& source) {
     }
 }
 
-CacheFileRule parse_file_rule(const toml::table& table, const fs::path& source) {
-    check_keys(table, source, {"version", "type", "id", "label", "root", "directories",
-                               "file_pattern", "required_file", "companion_suffix", "labels"});
-    CacheFileRule rule;
-    rule.id = string_field(table, source, "id");
-    rule.label = localized_label(table, source);
-    rule.root = relative_path(string_field(table, source, "root"), source, "root");
-    rule.file_pattern = checked_regex(string_field(table, source, "file_pattern"), source, "file_pattern");
-    rule.required_file = string_field(table, source, "required_file", true);
-    rule.companion_suffix = string_field(table, source, "companion_suffix", true);
-    if (!rule.required_file.empty() &&
-        (fs::path(rule.required_file).has_parent_path() || rule.required_file == "." || rule.required_file == "..")) {
-        invalid(source, tr("rules.required_file"));
-    }
-    if (!rule.companion_suffix.empty() &&
-        (rule.companion_suffix.size() < 2 || rule.companion_suffix.front() != '.' ||
-         rule.companion_suffix.find('/') != std::string::npos)) {
-        invalid(source, tr("rules.companion"));
-    }
-
+std::vector<DirectoryPattern> parse_directories(const toml::table& table, const fs::path& source) {
     const auto* patterns = table["directories"].as_array();
     if (!patterns || patterns->empty()) {
         invalid(source, tr("rules.directories"));
     }
+    std::vector<DirectoryPattern> directories;
     for (const auto& pattern : *patterns) {
         const auto text = pattern.value<std::string>();
         if (!text || text->empty() || text->find('\0') != text->npos) {
@@ -125,8 +107,72 @@ CacheFileRule parse_file_rule(const toml::table& table, const fs::path& source) 
                 components.push_back(checked_regex(component.native(), source, "directories"));
             }
         }
-        rule.directories.push_back(std::move(components));
+        directories.push_back(std::move(components));
     }
+    return directories;
+}
+
+std::string checked_required_file(const toml::table& table, const fs::path& source) {
+    auto required_file = string_field(table, source, "required_file", true);
+    if (!required_file.empty() &&
+        (fs::path(required_file).has_parent_path() || required_file == "." || required_file == "..")) {
+        invalid(source, tr("rules.required_file"));
+    }
+    return required_file;
+}
+
+std::vector<std::string> parse_keep(const toml::table& table, const fs::path& source) {
+    const auto field = table["keep"];
+    if (!field) {
+        return {};
+    }
+    const auto* names = field.as_array();
+    if (names == nullptr) {
+        invalid(source, tr("rules.keep"));
+    }
+    std::vector<std::string> keep;
+    std::set<std::string> seen;
+    for (const auto& item : *names) {
+        const auto name = item.value<std::string>();
+        if (!name || name->empty() || name->find('\0') != name->npos ||
+            name->find('/') != std::string::npos || *name == "." || *name == ".." ||
+            !seen.insert(*name).second) {
+            invalid(source, tr("rules.keep"));
+        }
+        keep.push_back(*name);
+    }
+    return keep;
+}
+
+CacheFileRule parse_file_rule(const toml::table& table, const fs::path& source) {
+    check_keys(table, source, {"version", "type", "id", "label", "root", "directories",
+                               "file_pattern", "required_file", "companion_suffix", "labels"});
+    CacheFileRule rule;
+    rule.id = string_field(table, source, "id");
+    rule.label = localized_label(table, source);
+    rule.root = relative_path(string_field(table, source, "root"), source, "root");
+    rule.file_pattern = checked_regex(string_field(table, source, "file_pattern"), source, "file_pattern");
+    rule.required_file = checked_required_file(table, source);
+    rule.companion_suffix = string_field(table, source, "companion_suffix", true);
+    if (!rule.companion_suffix.empty() &&
+        (rule.companion_suffix.size() < 2 || rule.companion_suffix.front() != '.' ||
+         rule.companion_suffix.find('/') != std::string::npos)) {
+        invalid(source, tr("rules.companion"));
+    }
+    rule.directories = parse_directories(table, source);
+    return rule;
+}
+
+CacheDirectoryRule parse_directory_rule(const toml::table& table, const fs::path& source) {
+    check_keys(table, source, {"version", "type", "id", "label", "root", "directories",
+                               "required_file", "keep", "labels"});
+    CacheDirectoryRule rule;
+    rule.id = string_field(table, source, "id");
+    rule.label = localized_label(table, source);
+    rule.root = relative_path(string_field(table, source, "root"), source, "root");
+    rule.required_file = checked_required_file(table, source);
+    rule.keep = parse_keep(table, source);
+    rule.directories = parse_directories(table, source);
     return rule;
 }
 
@@ -174,6 +220,12 @@ CleanupRules load_cleanup_rules(const fs::path& directory) {
                 invalid(source, trf("rules.duplicate_id", rule.id));
             }
             result.files.push_back(std::move(rule));
+        } else if (type == "directories") {
+            auto rule = parse_directory_rule(table, source);
+            if (!ids.insert(rule.id).second) {
+                invalid(source, trf("rules.duplicate_id", rule.id));
+            }
+            result.directories.push_back(std::move(rule));
         } else if (type == "pacman") {
             check_keys(table, source, {"version", "type", "keep"});
             const auto keep = table["keep"].value_exact<std::int64_t>();

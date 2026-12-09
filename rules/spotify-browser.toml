@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "spotify-browser-cache"
+label = "Spotify browser cache"
+root = "spotify"
+directories = ['Browser/Default/Cache/Cache_Data', 'Browser/Default/Code Cache', 'Browser/Default/GPUCache']
+
+[labels]
+zh = "Spotify 浏览器缓存"

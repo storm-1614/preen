@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "vcpkg-cache"
+label = "vcpkg download and binary cache"
+root = "vcpkg"
+directories = ['.']
+
+[labels]
+zh = "vcpkg 下载与二进制缓存"

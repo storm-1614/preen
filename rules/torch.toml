@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "torch-cache"
+label = "PyTorch model and extension cache"
+root = "torch"
+directories = ['.']
+
+[labels]
+zh = "PyTorch 模型与扩展缓存"

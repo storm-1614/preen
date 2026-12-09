@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "spotify-audio-cache"
+label = "Spotify audio cache (offline downloads)"
+root = "spotify"
+directories = ['Data']
+
+[labels]
+zh = "Spotify 音频缓存（含离线下载）"

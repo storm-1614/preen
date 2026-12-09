@@ -1,0 +1,10 @@
+version = 1
+type = "files"
+id = "mpv-shaders"
+label = "mpv compiled shaders"
+root = "mpv"
+directories = ['.']
+file_pattern = 'shader_[0-9A-Fa-f]+'
+
+[labels]
+zh = "mpv 编译着色器"

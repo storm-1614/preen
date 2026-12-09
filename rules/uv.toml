@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "uv-cache"
+label = "uv package cache"
+root = "uv"
+directories = ['.']
+
+[labels]
+zh = "uv 包缓存"

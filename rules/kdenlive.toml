@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "kdenlive-cache"
+label = "Kdenlive proxy and thumbnail cache"
+root = "kdenlive"
+directories = ['.']
+
+[labels]
+zh = "Kdenlive 代理与缩略图缓存"

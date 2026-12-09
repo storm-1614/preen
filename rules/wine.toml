@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "wine-installer-cache"
+label = "Wine Mono/Gecko installer cache"
+root = "wine"
+directories = ['.']
+
+[labels]
+zh = "Wine Mono/Gecko 安装包缓存"

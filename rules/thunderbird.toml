@@ -1,0 +1,10 @@
+version = 1
+type = "files"
+id = "thunderbird-http"
+label = "Thunderbird web cache"
+root = "thunderbird"
+directories = ['.+/cache2/entries']
+file_pattern = '[0-9A-Fa-f]{40}'
+
+[labels]
+zh = "Thunderbird 网页缓存"

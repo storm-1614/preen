@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "electron-builder-cache"
+label = "electron-builder tool cache"
+root = "electron-builder"
+directories = ['.']
+
+[labels]
+zh = "electron-builder 工具缓存"

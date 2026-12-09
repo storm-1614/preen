@@ -1,12 +1,11 @@
 version = 1
-type = "files"
-id = "yay-packages"
-label = "Yay package archives"
+type = "directories"
+id = "yay-build-dirs"
+label = "Yay build directories (keep PKGBUILD)"
 root = "yay"
 directories = ['.+']
 required_file = "PKGBUILD"
-file_pattern = '.*\.pkg\.tar(\.(zst|xz|gz|bz2|lz4|lrz|lzo|lz|Z))?'
-companion_suffix = ".sig"
+keep = ["PKGBUILD"]
 
 [labels]
-zh = "Yay 编译归档"
+zh = "Yay 构建目录（保留 PKGBUILD）"

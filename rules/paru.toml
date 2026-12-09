@@ -1,0 +1,11 @@
+version = 1
+type = "directories"
+id = "paru-build-dirs"
+label = "Paru build directories (keep PKGBUILD)"
+root = "paru/clone"
+directories = ['.+']
+required_file = "PKGBUILD"
+keep = ["PKGBUILD"]
+
+[labels]
+zh = "Paru 构建目录（保留 PKGBUILD）"

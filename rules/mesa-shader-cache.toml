@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "mesa-shader-cache"
+label = "Mesa shader cache"
+root = "mesa_shader_cache"
+directories = ['.']
+
+[labels]
+zh = "Mesa 着色器缓存"

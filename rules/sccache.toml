@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "sccache-cache"
+label = "sccache compiler cache"
+root = "sccache"
+directories = ['.']
+
+[labels]
+zh = "sccache 编译缓存"

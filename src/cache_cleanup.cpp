@@ -2,7 +2,13 @@
 #include "linux_directory.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdint>
 #include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace preen {
 namespace {
@@ -90,6 +96,252 @@ bool rule_path_matches(const CacheFileRule& rule, const fs::path& relative) {
     });
 }
 
+// Directory rules accept the rule root, a matched directory, or a prefix of a
+// possible matched directory so that selecting a parent folder includes the
+// package directories below it.
+bool directory_path_matches(const CacheDirectoryRule& rule, const fs::path& relative) {
+    auto part = relative.begin();
+    const auto end = relative.end();
+    for (const auto& root_component : rule.root) {
+        if (part == end) {
+            return true;
+        }
+        if (*part != root_component) {
+            return false;
+        }
+        ++part;
+    }
+
+    return std::ranges::any_of(rule.directories, [&](const auto& pattern) {
+        auto component = part;
+        for (const auto& expression : pattern) {
+            if (component == end) {
+                return true;
+            }
+            if (!matches(expression, component->native())) {
+                return false;
+            }
+            ++component;
+        }
+        return component == end;
+    });
+}
+
+// Tree measurement and deletion deliberately avoid following symbolic links
+// and refuse to cross a device boundary inside a candidate.
+
+constexpr std::uint64_t hash_offset = 14695981039346656037ULL;
+constexpr std::uint64_t hash_prime = 1099511628211ULL;
+
+void hash_bytes(std::uint64_t& hash, const void* data, std::size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= hash_prime;
+    }
+}
+
+template <typename T>
+void hash_value(std::uint64_t& hash, const T& value) {
+    hash_bytes(hash, &value, sizeof value);
+}
+
+void hash_entry(std::uint64_t& hash, std::string_view name, const struct stat& status) {
+    hash_bytes(hash, name.data(), name.size());
+    const unsigned char kind = S_ISDIR(status.st_mode) ? 'd' :
+                               S_ISREG(status.st_mode) ? 'f' :
+                               S_ISLNK(status.st_mode) ? 'l' : 'o';
+    hash_value(hash, kind);
+    hash_value(hash, status.st_ino);
+    hash_value(hash, status.st_size);
+    hash_value(hash, status.st_mtim.tv_sec);
+    hash_value(hash, status.st_mtim.tv_nsec);
+}
+
+bool list_names(int fd, const fs::path& path, std::vector<std::string>& names, std::error_code& error) {
+    // Open a fresh description instead of dup(2): duplicated directory
+    // descriptors share their read offset, so a second listing would start at
+    // the end after the first pass.
+    const int listing_fd = openat(fd, ".", detail::directory_flags);
+    if (listing_fd == -1) {
+        error = system_error(errno);
+        return false;
+    }
+    DIR* stream = fdopendir(listing_fd);
+    if (stream == nullptr) {
+        const int code = errno;
+        close(listing_fd);
+        error = system_error(code);
+        return false;
+    }
+    Directory listing(stream);
+    std::vector<ScanIssue> issues;
+    names = detail::read_names(listing.get(), path, issues);
+    if (!issues.empty()) {
+        error = issues.front().error;
+        return false;
+    }
+    std::sort(names.begin(), names.end());
+    return true;
+}
+
+struct TreeMeasure {
+    std::uint64_t bytes = 0;
+    std::uint64_t entries = 0;
+    std::uint64_t signature = hash_offset;
+};
+
+bool measure_tree(int fd, const fs::path& path, dev_t device, const std::set<std::string>& keep,
+                  bool top, std::set<std::pair<dev_t, ino_t>>& hardlinks, TreeMeasure& measure,
+                  std::vector<ScanIssue>& issues) {
+    std::vector<std::string> names;
+    std::error_code error;
+    if (!list_names(fd, path, names, error)) {
+        issues.push_back({path, error});
+        return false;
+    }
+
+    for (const auto& name : names) {
+        if (top && keep.contains(name)) {
+            continue;
+        }
+        struct stat status {};
+        if (fstatat(fd, name.c_str(), &status, AT_SYMLINK_NOFOLLOW) == -1) {
+            detail::report(issues, path / name, errno);
+            return false;
+        }
+        if (status.st_dev != device) {
+            detail::report(issues, path / name, EXDEV);
+            return false;
+        }
+        ++measure.entries;
+        hash_entry(measure.signature, name, status);
+
+        if (S_ISDIR(status.st_mode)) {
+            measure.bytes += detail::allocated_bytes(status);
+            const int child = openat(fd, name.c_str(), detail::directory_flags);
+            if (child == -1) {
+                detail::report(issues, path / name, errno);
+                return false;
+            }
+            DIR* stream = fdopendir(child);
+            if (stream == nullptr) {
+                const int code = errno;
+                close(child);
+                detail::report(issues, path / name, code);
+                return false;
+            }
+            Directory directory(stream);
+            struct stat opened {};
+            if (fstat(dirfd(directory.get()), &opened) == -1) {
+                detail::report(issues, path / name, errno);
+                return false;
+            }
+            if (opened.st_dev != status.st_dev || opened.st_ino != status.st_ino) {
+                detail::report(issues, path / name, ESTALE);
+                return false;
+            }
+            if (!measure_tree(dirfd(directory.get()), path / name, device, keep, false, hardlinks,
+                              measure, issues)) {
+                return false;
+            }
+        } else {
+            if (S_ISREG(status.st_mode) && status.st_nlink > 1 &&
+                !hardlinks.emplace(status.st_dev, status.st_ino).second) {
+                continue;
+            }
+            measure.bytes += detail::allocated_bytes(status);
+        }
+    }
+    hash_value(measure.signature, static_cast<unsigned char>(0xFF));
+    return true;
+}
+
+bool measure_candidate(int fd, const fs::path& path, const std::string& required_file,
+                       const std::vector<std::string>& keep, TreeMeasure& measure,
+                       std::vector<ScanIssue>& issues) {
+    struct stat status {};
+    if (fstat(fd, &status) == -1) {
+        detail::report(issues, path, errno);
+        return false;
+    }
+    if (!required_file.empty()) {
+        struct stat marker {};
+        if (fstatat(fd, required_file.c_str(), &marker, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISREG(marker.st_mode)) {
+            return false;
+        }
+    }
+    std::set<std::string> kept(keep.begin(), keep.end());
+    std::set<std::pair<dev_t, ino_t>> hardlinks;
+    if (!measure_tree(fd, path, status.st_dev, kept, true, hardlinks, measure, issues)) {
+        return false;
+    }
+    if (keep.empty()) {
+        measure.bytes += detail::allocated_bytes(status);
+    }
+    return true;
+}
+
+bool remove_tree_contents(int fd, const fs::path& path, dev_t device, const std::set<std::string>& keep,
+                          bool top, std::error_code& error) {
+    std::vector<std::string> names;
+    if (!list_names(fd, path, names, error)) {
+        return false;
+    }
+
+    for (const auto& name : names) {
+        if (top && keep.contains(name)) {
+            continue;
+        }
+        struct stat status {};
+        if (fstatat(fd, name.c_str(), &status, AT_SYMLINK_NOFOLLOW) == -1) {
+            error = system_error(errno);
+            return false;
+        }
+        if (S_ISDIR(status.st_mode)) {
+            if (status.st_dev != device) {
+                error = system_error(EXDEV);
+                return false;
+            }
+            const int child = openat(fd, name.c_str(), detail::directory_flags);
+            if (child == -1) {
+                error = system_error(errno);
+                return false;
+            }
+            DIR* stream = fdopendir(child);
+            if (stream == nullptr) {
+                const int code = errno;
+                close(child);
+                error = system_error(code);
+                return false;
+            }
+            Directory directory(stream);
+            struct stat opened {};
+            if (fstat(dirfd(directory.get()), &opened) == -1) {
+                error = system_error(errno);
+                return false;
+            }
+            if (opened.st_dev != status.st_dev || opened.st_ino != status.st_ino) {
+                error = system_error(ESTALE);
+                return false;
+            }
+            if (!remove_tree_contents(dirfd(directory.get()), path / name, device, keep, false, error)) {
+                return false;
+            }
+            directory.reset();
+            if (unlinkat(fd, name.c_str(), AT_REMOVEDIR) == -1) {
+                error = system_error(errno);
+                return false;
+            }
+        } else if (unlinkat(fd, name.c_str(), 0) == -1) {
+            error = system_error(errno);
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 bool user_cache_path_supported(const fs::path& relative, const CleanupRules& rules) {
@@ -100,8 +352,11 @@ bool user_cache_path_supported(const fs::path& relative, const CleanupRules& rul
         return false;
     }
     return std::ranges::any_of(rules.files, [&](const auto& rule) {
-        return rule_path_matches(rule, relative);
-    });
+               return rule_path_matches(rule, relative);
+           }) ||
+           std::ranges::any_of(rules.directories, [&](const auto& rule) {
+               return directory_path_matches(rule, relative);
+           });
 }
 
 bool user_cache_path_supported(const fs::path& relative) {
@@ -112,6 +367,7 @@ struct CachePlanBuilder {
     FileCleanupPlan plan;
     Directory root;
     std::set<fs::path> captured;
+    std::set<fs::path> captured_trees;
 
     CachePlanBuilder(const fs::path& cache_home, const fs::path& scope) {
         plan.root_ = cache_home;
@@ -170,7 +426,19 @@ struct CachePlanBuilder {
         return names;
     }
 
+    [[nodiscard]] bool inside_captured_tree(const fs::path& relative) const {
+        for (auto parent = relative.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+            if (captured_trees.contains(parent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void capture(const fs::path& relative, const CacheFileRule& rule) {
+        if (inside_captured_tree(relative)) {
+            return;
+        }
         const auto directory = open(relative);
         if (!directory) {
             return;
@@ -202,13 +470,60 @@ struct CachePlanBuilder {
             }
             const auto candidate = relative == "." ? fs::path(name) : relative / name;
             if (eligible(status, parent) && captured.insert(candidate).second) {
-                plan.candidates_.push_back({candidate, detail::allocated_bytes(status), rule.label});
+                plan.candidates_.push_back({candidate, detail::allocated_bytes(status), rule.label, false, {}, {}});
                 plan.snapshots_.push_back({
                     {status.st_dev, status.st_ino}, {parent.st_dev, parent.st_ino}, status.st_size,
                     status.st_ctim.tv_sec, status.st_ctim.tv_nsec
                 });
             }
         }
+    }
+
+    void capture_directory(const fs::path& relative, const CacheDirectoryRule& rule) {
+        if (inside_captured_tree(relative)) {
+            return;
+        }
+        const auto directory = open(relative);
+        if (!directory) {
+            return;
+        }
+        const auto path = plan.root_ / plan.scope_ / relative;
+        const int fd = dirfd(directory.get());
+        struct stat status {};
+        if (fstat(fd, &status) == -1) {
+            detail::report(plan.issues_, path, errno);
+            return;
+        }
+        if (!S_ISDIR(status.st_mode) || status.st_uid != geteuid()) {
+            return;
+        }
+
+        const auto parent_path = relative.has_parent_path() ? relative.parent_path() : fs::path(".");
+        const auto parent = open(parent_path);
+        if (!parent) {
+            return;
+        }
+        struct stat parent_status {};
+        if (fstat(dirfd(parent.get()), &parent_status) == -1) {
+            detail::report(plan.issues_, path, errno);
+            return;
+        }
+
+        const auto issues_before = plan.issues_.size();
+        TreeMeasure measure;
+        if (!measure_candidate(fd, path, rule.required_file, rule.keep, measure, plan.issues_) ||
+            plan.issues_.size() != issues_before) {
+            return;
+        }
+        if (!captured.insert(relative).second) {
+            return;
+        }
+        captured_trees.insert(relative);
+        plan.candidates_.push_back({relative, measure.bytes, rule.label, true, rule.required_file, rule.keep});
+        plan.snapshots_.push_back({
+            {status.st_dev, status.st_ino}, {parent_status.st_dev, parent_status.st_ino}, status.st_size,
+            status.st_ctim.tv_sec, status.st_ctim.tv_nsec, true, measure.entries, measure.signature
+        });
     }
 
     void collect(const CacheFileRule& rule, const fs::path& position,
@@ -224,9 +539,28 @@ struct CachePlanBuilder {
         }
     }
 
+    void collect_directory(const CacheDirectoryRule& rule, const fs::path& position,
+                           std::span<const std::regex> remaining) {
+        if (remaining.empty()) {
+            capture_directory(position.empty() ? fs::path(".") : position, rule);
+            return;
+        }
+        for (const auto& child : directories(position.empty() ? fs::path(".") : position)) {
+            if (matches(remaining.front(), child)) {
+                collect_directory(rule, position / child, remaining.subspan(1));
+            }
+        }
+    }
+
     void apply(const CacheFileRule& rule, const fs::path& prefix) {
         for (const auto& pattern : rule.directories) {
             collect(rule, prefix, pattern);
+        }
+    }
+
+    void apply_directory(const CacheDirectoryRule& rule, const fs::path& prefix) {
+        for (const auto& pattern : rule.directories) {
+            collect_directory(rule, prefix, pattern);
         }
     }
 };
@@ -244,6 +578,11 @@ ThumbnailPlan preview_thumbnails(const fs::path& cache_home) {
 
 FileCleanupPlan preview_user_cache(const fs::path& cache_home, const CleanupRules& rules) {
     CachePlanBuilder builder(cache_home, ".");
+    // Tree rules are applied first so file rules never add candidates that
+    // would be deleted as part of a larger directory candidate.
+    for (const auto& rule : rules.directories) {
+        builder.apply_directory(rule, rule.root);
+    }
     for (const auto& rule : rules.files) {
         builder.apply(rule, rule.root);
     }
@@ -273,6 +612,85 @@ CleanupReport clean_user_cache(const FileCleanupPlan& plan, std::span<const std:
         }
     }
 
+    const auto clean_directory = [&](std::size_t index) -> CleanupOutcome {
+        const auto& candidate = plan.candidates_[index];
+        const auto& path = candidate.relative_path;
+        if (error || !root) {
+            return unsuccessful(path, error ? error : system_error(EBADF));
+        }
+
+        std::error_code parent_error;
+        const auto parent_path = path.has_parent_path() ? path.parent_path() : fs::path(".");
+        const auto parent = detail::open_confined_directory(dirfd(root.get()), parent_path, parent_error);
+        if (!parent) {
+            return unsuccessful(path, parent_error);
+        }
+
+        const int parent_fd = dirfd(parent.get());
+        const auto name = path.filename();
+        struct stat parent_status {}, status {};
+        if (fstat(parent_fd, &parent_status) == -1 ||
+            fstatat(parent_fd, name.c_str(), &status, AT_SYMLINK_NOFOLLOW) == -1) {
+            return unsuccessful(path, system_error(errno));
+        }
+        if (!S_ISDIR(status.st_mode) || status.st_uid != geteuid()) {
+            return unsuccessful(path, system_error(ESTALE));
+        }
+
+        const auto& snapshot = plan.snapshots_[index];
+        if (snapshot.parent != FileCleanupPlan::Identity{parent_status.st_dev, parent_status.st_ino} ||
+            snapshot.file != FileCleanupPlan::Identity{status.st_dev, status.st_ino}) {
+            return unsuccessful(path, system_error(ESTALE));
+        }
+
+        std::error_code open_error;
+        auto directory = detail::open_confined_directory(parent_fd, name, open_error);
+        if (!directory) {
+            return unsuccessful(path, open_error);
+        }
+        struct stat opened {};
+        if (fstat(dirfd(directory.get()), &opened) == -1) {
+            return unsuccessful(path, system_error(errno));
+        }
+        if (snapshot.file != FileCleanupPlan::Identity{opened.st_dev, opened.st_ino}) {
+            return unsuccessful(path, system_error(ESTALE));
+        }
+
+        if (!candidate.required_file.empty()) {
+            struct stat marker {};
+            if (fstatat(dirfd(directory.get()), candidate.required_file.c_str(), &marker,
+                        AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(marker.st_mode)) {
+                return unsuccessful(path, system_error(ESTALE));
+            }
+        }
+
+        std::vector<ScanIssue> issues;
+        TreeMeasure measure;
+        if (!measure_candidate(dirfd(directory.get()), path, candidate.required_file, candidate.keep,
+                               measure, issues) ||
+            !issues.empty()) {
+            return unsuccessful(path, issues.empty() ? system_error(ESTALE) : issues.front().error);
+        }
+        if (measure.entries != snapshot.tree_entries || measure.signature != snapshot.tree_signature) {
+            return unsuccessful(path, system_error(ESTALE));
+        }
+
+        std::error_code remove_error;
+        const std::set<std::string> keep(candidate.keep.begin(), candidate.keep.end());
+        if (!remove_tree_contents(dirfd(directory.get()), path, opened.st_dev, keep, true, remove_error)) {
+            return unsuccessful(path, remove_error);
+        }
+
+        if (keep.empty()) {
+            directory.reset();
+            if (unlinkat(parent_fd, name.c_str(), AT_REMOVEDIR) == -1) {
+                return unsuccessful(path, system_error(errno));
+            }
+        }
+        return {path, CleanupState::removed, {}};
+    };
+
     const std::set<std::size_t> indexes(selected.begin(), selected.end());
     for (const auto index : indexes) {
         if (index >= plan.candidates_.size()) {
@@ -280,7 +698,13 @@ CleanupReport clean_user_cache(const FileCleanupPlan& plan, std::span<const std:
             continue;
         }
 
-        const auto& path = plan.candidates_[index].relative_path;
+        const auto& candidate = plan.candidates_[index];
+        const auto& path = candidate.relative_path;
+        if (candidate.directory) {
+            report.push_back(clean_directory(index));
+            continue;
+        }
+
         const auto& snapshot = plan.snapshots_[index];
         if (error) {
             report.push_back(unsuccessful(path, error));

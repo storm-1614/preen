@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "electron-download-cache"
+label = "Electron download cache"
+root = "electron"
+directories = ['.']
+
+[labels]
+zh = "Electron 下载缓存"

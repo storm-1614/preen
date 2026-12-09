@@ -15,7 +15,7 @@
 
 | 类别 | 分析和清理决策 |
 | --- | --- |
-| 缩略图、Firefox、Chromium、Chrome、Yay 编译归档 | 使用 TOML 文件规则和用户级文件执行器。目录勾选等于选择该范围内已经列出的候选。Yay 的构建脚本、源码和工作树交给未来独立规则。 |
+| 浏览器、构建工具、模型、桌面图形和 AUR 构建缓存 | 使用 TOML 文件规则和目录规则。文件规则逐个列出候选；目录规则把匹配的缓存目录作为一条候选，递归计算占用并整体清理。浏览器规则避开 Cookie、历史和会话；AUR 规则保留 `PKGBUILD`。执行前复查目录身份和目录树快照，删除时不跟随符号链接或跨设备。 |
 | Pacman | 使用系统安装的 `pacman-conf` 和 `paccache`。按包名勾选，可调整保留数。默认各缓存目录和架构内每包保留最近三个版本。 [paccache 手册](https://man.archlinux.org/man/paccache.8) |
 | 当前用户主回收站 | 读取 XDG 主回收站。把载荷和配对的 `.trashinfo` 作为一个候选，缺配对项单独报告。用户确认永久删除后，先清除已验证的载荷，成功后再移除对应元数据。部分失败保留元数据并报告。其他卷上的回收站使用后续独立发现。 [回收站规范](https://specifications.freedesktop.org/trash/latest/) |
 | 系统日志 | v1 显示可读取部分。后续独立适配 journald，用原生归档保留策略处理。日志读取受限时显示读取状态。 [journalctl 手册](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) |

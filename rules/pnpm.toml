@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "pnpm-metadata-cache"
+label = "pnpm metadata cache"
+root = "pnpm"
+directories = ['.']
+
+[labels]
+zh = "pnpm 元数据缓存"

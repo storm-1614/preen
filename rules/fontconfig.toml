@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "fontconfig-cache"
+label = "Fontconfig font cache"
+root = "fontconfig"
+directories = ['.']
+
+[labels]
+zh = "Fontconfig 字体缓存"

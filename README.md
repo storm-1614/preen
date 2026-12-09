@@ -7,7 +7,7 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 ## Features
 
 - **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, and your home trash. System logs and temporary files are available for read-only inspection.
-- **Application cache cleanup.** Select individual files or a folder's matching candidates. Built-in rules cover desktop thumbnails, Yay package archives and signatures, and HTTP cache entries from Firefox, Chromium, and Chrome.
+- **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **Home trash.** Browse the newest deletions, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
 - **Editable rules.** Add or change TOML rules and restart the app to load them. The interface shows disk usage separately from the estimated space a cleanup can reclaim.
@@ -79,7 +79,8 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [ ] Report installed software disk usage and show candidates for disuse when usage evidence is available.
 - [ ] Add large-file discovery with size-ranked results and path filters.
 - [ ] Add a Qt GUI with a Filelight-style interactive disk usage view.
-- [ ] Broaden application and development cache coverage and add cleanup policies for logs and temporary files.
+- [x] Broaden application and development cache coverage.
+- [ ] Add cleanup policies for logs and temporary files.
 - [ ] Support trash on other mounted volumes, cross-device restore, and restore to an alternative destination.
 - [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.
 - [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.

@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "thunderbird-runtime-cache"
+label = "Thunderbird startup and shader caches"
+root = "thunderbird"
+directories = ['.+/startupCache', '.+/shader-cache', '.+/cache2/doomed']
+
+[labels]
+zh = "Thunderbird 启动与着色器缓存"

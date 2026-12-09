@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "clangd-index"
+label = "clangd index cache"
+root = "clangd"
+directories = ['index']
+
+[labels]
+zh = "clangd 索引缓存"

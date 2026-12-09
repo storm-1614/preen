@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "brave-http-cache"
+label = "Brave web and GPU caches"
+root = "BraveSoftware/Brave-Browser"
+directories = ['(Default|Guest Profile|System Profile|Profile [0-9]+)/Cache/Cache_Data', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Code Cache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/GPUCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/ShaderCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/GrShaderCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/DawnCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Media Cache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Service Worker/CacheStorage']
+
+[labels]
+zh = "Brave 网页与 GPU 缓存"

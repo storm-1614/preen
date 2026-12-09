@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "yarn-package-cache"
+label = "Yarn package cache"
+root = "yarn"
+directories = ['.']
+
+[labels]
+zh = "Yarn 包缓存"

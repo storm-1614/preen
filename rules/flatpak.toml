@@ -1,0 +1,9 @@
+version = 1
+type = "directories"
+id = "flatpak-summary-cache"
+label = "Flatpak repository summary cache"
+root = "flatpak"
+directories = ['system-cache']
+
+[labels]
+zh = "Flatpak 仓库摘要缓存"
