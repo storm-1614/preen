@@ -8,6 +8,7 @@ def main():
     help_result = subprocess.run([binary, "--help"], capture_output=True, text=True, env={**os.environ, "PREEN_LANG": "en"})
     assert help_result.returncode == 0, help_result
     assert "--ui" in help_result.stdout, help_result.stdout
+    assert "--theme" in help_result.stdout, help_result.stdout
 
     bad_result = subprocess.run([binary, "--ui=bogus"], capture_output=True, text=True, env={**os.environ, "PREEN_LANG": "en"})
     assert bad_result.returncode == 2, bad_result

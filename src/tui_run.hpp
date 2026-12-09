@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <string_view>
 
 namespace preen::tui {
 
@@ -11,7 +12,7 @@ namespace preen::tui {
 int run_ncurses(const std::optional<std::filesystem::path>& directory);
 
 #ifdef PREEN_HAVE_FTXUI
-int run_ftxui(const std::optional<std::filesystem::path>& directory);
+int run_ftxui(const std::optional<std::filesystem::path>& directory, std::string_view theme);
 #endif
 
 }  // namespace preen::tui

@@ -122,6 +122,63 @@ def help_prompt(binary, root):
         os.close(master)
 
 
+def theme(binary, root):
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment()
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, "FTXUI · dark".encode())
+        os.write(master, b"\x1bOQ")
+        expect_output(master, "FTXUI · light".encode())
+        os.write(master, b"\x1bOQ")
+        expect_output(master, "FTXUI · mono".encode())
+        os.write(master, b"\x1bOQ")
+        expect_output(master, "FTXUI · dark".encode())
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def theme_cli(binary, root):
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment()
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, "--theme=light", str(root)], environment)
+    try:
+        expect_output(master, "FTXUI · light".encode())
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+    environment = base_environment(PREEN_THEME="mono", **{})
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, "FTXUI · mono".encode())
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+    bad = subprocess.run(
+        [binary, "--theme=bogus", str(root)],
+        capture_output=True,
+        text=True,
+        env=base_environment(),
+    )
+    assert bad.returncode == 2, bad
+    assert "Unknown theme" in bad.stderr, bad.stderr
+
+
 def colors(binary, root):
     (root / "root-file").write_bytes(b"x")
     master, process = open_terminal(
@@ -377,6 +434,10 @@ def main():
             help_page(binary, root, "zh-CN")
         elif mode == "help_prompt":
             help_prompt(binary, root)
+        elif mode == "theme":
+            theme(binary, root)
+        elif mode == "theme_cli":
+            theme_cli(binary, root)
         elif mode == "environment":
             environment(binary, root)
         elif mode == "vim_motion":

@@ -52,15 +52,20 @@ the original ncurses UI plus vim-style motions and a colour-coded layout:
 ./build/preen --ui=ncurses       # original ncurses interface
 PREEN_TUI=ncurses ./build/preen  # original ncurses interface
 ./build/preen "$HOME/.cache"     # FTXUI, opening one directory
+./build/preen --theme=light      # light terminal theme
+PREEN_THEME=mono ./build/preen   # monochrome theme
 ```
 
 CMake uses an installed FTXUI 6.1 package when available and otherwise fetches
 FTXUI v6.1.9 from upstream at configure time. Configure with
 `-DPREEN_FTXUI=OFF` to omit it; the ncurses interface then becomes the default.
-The blue title bar and yellow `FTXUI` badge distinguish the default interface;
-selected rows use a bright blue background, sizes are cyan, folders are yellow,
-status or result rows use green, yellow, and red, and the bottom key hints are
-bright white. Press `?` or `F1` for the localized key help; inside a text prompt use `F1`.
+Three themes are available: `dark` (default), `light`, and `mono`. Choose one
+with `--theme=dark|light|mono` or `PREEN_THEME`, or press `F2` to cycle at
+runtime. In the dark theme the blue title bar and yellow `FTXUI · theme` badge
+distinguish the interface; selected rows use a bright blue background, sizes
+are cyan, folders are yellow, status or result rows use green, yellow, and red,
+and the bottom key hints are bright white. Press `?` or `F1` for the localized
+key help; inside a text prompt use `F1`.
 
 | Key | Action |
 | --- | --- |
@@ -78,6 +83,7 @@ bright white. Press `?` or `F1` for the localized key help; inside a text prompt
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
 | `?` / `F1` | Open the localized key help |
+| `F2` | Cycle the dark, light, and mono themes |
 
 The original ncurses key bindings remain available with `--ui=ncurses` or
 `PREEN_TUI=ncurses`.

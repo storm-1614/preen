@@ -30,6 +30,7 @@ constexpr Frontend kDefaultFrontend = Frontend::ncurses;
 struct Options {
     Frontend frontend = kDefaultFrontend;
     std::optional<fs::path> directory;
+    std::string theme = "dark";
     bool help = false;
 };
 
@@ -58,6 +59,7 @@ std::optional<Frontend> frontend_from(std::string_view name) {
 Options parse_options(int argc, char** argv) {
     Options options;
     bool explicit_frontend = false;
+    bool explicit_theme = false;
     bool positional_only = false;
 
     for (int index = 1; index < argc; ++index) {
@@ -69,6 +71,15 @@ Options parse_options(int argc, char** argv) {
         } else if (!positional_only && (argument == "--ftxui" || argument == "--preview")) {
             options.frontend = Frontend::ftxui;
             explicit_frontend = true;
+        } else if (!positional_only && argument.starts_with("--theme=")) {
+            options.theme = std::string(argument.substr(8));
+            explicit_theme = true;
+        } else if (!positional_only && argument == "--theme") {
+            if (index + 1 >= argc) {
+                throw std::invalid_argument(std::string(tr("tui.bad_theme")));
+            }
+            options.theme = argv[++index];
+            explicit_theme = true;
         } else if (!positional_only && argument == "--ncurses") {
             options.frontend = Frontend::ncurses;
             explicit_frontend = true;
@@ -105,6 +116,11 @@ Options parse_options(int argc, char** argv) {
             }
         }
     }
+    if (!explicit_theme) {
+        if (const auto* value = std::getenv("PREEN_THEME"); value != nullptr && *value != '\0') {
+            options.theme = value;
+        }
+    }
     return options;
 }
 
@@ -134,7 +150,7 @@ int main(int argc, char** argv) {
 
         if (options.frontend == Frontend::ftxui) {
 #ifdef PREEN_HAVE_FTXUI
-            return preen::tui::run_ftxui(options.directory);
+            return preen::tui::run_ftxui(options.directory, options.theme);
 #else
             std::cerr << tr("tui.ftxui_unavailable") << '\n';
             return 2;

@@ -132,7 +132,7 @@ if(BUILD_TESTING)
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)
-            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt navigation vim_motion cleanup yay_directory trash)
+            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt theme theme_cli navigation vim_motion cleanup yay_directory trash)
                 add_test(NAME tui_ftxui_${ftxui_mode} COMMAND ${Python3_EXECUTABLE} -B
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_ftxui_smoke.py $<TARGET_FILE:preen> ${ftxui_mode})
             endforeach()

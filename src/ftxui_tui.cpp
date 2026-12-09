@@ -23,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -88,21 +90,184 @@ std::string padded(std::string text, int width) {
     return text;
 }
 
+struct Theme {
+    std::string_view name;
+    bool mono;
+    ftxui::Color text;
+    ftxui::Color on_bright;
+    ftxui::Color blue;
+    ftxui::Color blue_light;
+    ftxui::Color cyan;
+    ftxui::Color yellow;
+    ftxui::Color yellow_light;
+    ftxui::Color green;
+    ftxui::Color green_light;
+    ftxui::Color red;
+    ftxui::Color red_light;
+    ftxui::Color gray_light;
+    ftxui::Color gray_dark;
+    ftxui::Color header_bg;
+    ftxui::Color selected_bg;
+    ftxui::Color section_bg;
+    ftxui::Color action_bg;
+};
+
+const std::array<Theme, 3> kThemes{{
+    {"dark", false,
+     ftxui::Color::White, ftxui::Color::Black,
+     ftxui::Color::Blue, ftxui::Color::BlueLight,
+     ftxui::Color::Cyan, ftxui::Color::Yellow, ftxui::Color::YellowLight,
+     ftxui::Color::Green, ftxui::Color::GreenLight,
+     ftxui::Color::Red, ftxui::Color::RedLight,
+     ftxui::Color::GrayLight, ftxui::Color::GrayDark,
+     ftxui::Color::Blue, ftxui::Color::BlueLight,
+     ftxui::Color::Cyan, ftxui::Color::Yellow},
+    {"light", false,
+     ftxui::Color::Black, ftxui::Color::Black,
+     ftxui::Color::Blue, ftxui::Color::Blue,
+     ftxui::Color::Blue, ftxui::Color::Magenta, ftxui::Color::Magenta,
+     ftxui::Color::Green, ftxui::Color::Green,
+     ftxui::Color::Red, ftxui::Color::Red,
+     ftxui::Color::GrayDark, ftxui::Color::GrayDark,
+     ftxui::Color::GrayLight, ftxui::Color::CyanLight,
+     ftxui::Color::GrayLight, ftxui::Color::Yellow},
+    {"mono", true,
+     ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default,
+     ftxui::Color::Default, ftxui::Color::Default},
+}};
+
+std::size_t g_theme_index = 0;
+
+const Theme& theme() {
+    return kThemes[g_theme_index];
+}
+
+std::string_view theme_label() {
+    if (theme().name == "light") {
+        return tr("theme.light");
+    }
+    if (theme().name == "mono") {
+        return tr("theme.mono");
+    }
+    return tr("theme.dark");
+}
+
+bool set_theme(std::string_view name) {
+    std::string value(name);
+    std::ranges::transform(value, value.begin(), [](unsigned char character) {
+        return static_cast<char>(std::tolower(character));
+    });
+    if (value == "default") {
+        value = "dark";
+    }
+    for (std::size_t index = 0; index < kThemes.size(); ++index) {
+        if (kThemes[index].name == value) {
+            g_theme_index = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+void cycle_theme() {
+    g_theme_index = (g_theme_index + 1) % kThemes.size();
+}
+
+ftxui::Color theme_fg(ftxui::Color color) {
+    if (color == ftxui::Color::White) {
+        return theme().text;
+    }
+    if (color == ftxui::Color::Black) {
+        return theme().on_bright;
+    }
+    if (color == ftxui::Color::Blue) {
+        return theme().blue;
+    }
+    if (color == ftxui::Color::BlueLight) {
+        return theme().blue_light;
+    }
+    if (color == ftxui::Color::Cyan || color == ftxui::Color::CyanLight) {
+        return theme().cyan;
+    }
+    if (color == ftxui::Color::Yellow) {
+        return theme().yellow;
+    }
+    if (color == ftxui::Color::YellowLight) {
+        return theme().yellow_light;
+    }
+    if (color == ftxui::Color::Green) {
+        return theme().green;
+    }
+    if (color == ftxui::Color::GreenLight) {
+        return theme().green_light;
+    }
+    if (color == ftxui::Color::Red) {
+        return theme().red;
+    }
+    if (color == ftxui::Color::RedLight) {
+        return theme().red_light;
+    }
+    if (color == ftxui::Color::GrayLight) {
+        return theme().gray_light;
+    }
+    if (color == ftxui::Color::GrayDark) {
+        return theme().gray_dark;
+    }
+    return color;
+}
+
+ftxui::Color theme_bg(ftxui::Color color) {
+    if (color == ftxui::Color::Blue) {
+        return theme().header_bg;
+    }
+    if (color == ftxui::Color::BlueLight) {
+        return theme().selected_bg;
+    }
+    if (color == ftxui::Color::Cyan || color == ftxui::Color::CyanLight) {
+        return theme().section_bg;
+    }
+    if (color == ftxui::Color::Yellow) {
+        return theme().action_bg;
+    }
+    return color;
+}
+
+ftxui::Decorator fg(ftxui::Color color) {
+    return ftxui::color(theme_fg(color));
+}
+
+ftxui::Decorator bg(ftxui::Color color) {
+    return ftxui::bgcolor(theme_bg(color));
+}
+
 Element header_bar(std::string title) {
+    const std::string badge_text = " FTXUI · " + std::string(theme_label()) + " ";
+    if (theme().mono) {
+        auto left = ftxui::text(" " + std::move(title) + " ") | ftxui::bold | ftxui::inverted;
+        auto badge = ftxui::text(badge_text) | ftxui::bold | ftxui::underlined;
+        return ftxui::hbox({left, ftxui::filler(), badge});
+    }
     auto left = ftxui::text(" " + std::move(title) + " ") | ftxui::bold |
-                ftxui::color(ftxui::Color::White) | ftxui::bgcolor(ftxui::Color::Blue);
-    auto badge = ftxui::text(" FTXUI ") | ftxui::bold |
-                 ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::Yellow);
-    return ftxui::hbox({left, ftxui::filler() | ftxui::bgcolor(ftxui::Color::Blue), badge});
+                fg(ftxui::Color::White) | bg(ftxui::Color::Blue);
+    auto badge = ftxui::text(badge_text) | ftxui::bold |
+                 fg(ftxui::Color::Black) | bg(ftxui::Color::Yellow);
+    return ftxui::hbox({left, ftxui::filler() | bg(ftxui::Color::Blue), badge});
 }
 
 Element section_bar(std::string text, int width) {
-    return ftxui::text(padded(" " + std::move(text) + " ", width)) | ftxui::bold |
-           ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::Cyan);
+    auto line = ftxui::text(padded(" " + std::move(text) + " ", width)) | ftxui::bold;
+    return theme().mono ? line | ftxui::underlined : line | fg(ftxui::Color::Black) |
+                                                           bg(ftxui::Color::Cyan);
 }
 
 Element footer_line(std::string text, ftxui::Color color = ftxui::Color::White) {
-    return ftxui::text(std::move(text)) | ftxui::color(color);
+    return ftxui::text(std::move(text)) | fg(color);
 }
 
 Element footer_hint(std::string text) {
@@ -110,12 +275,14 @@ Element footer_hint(std::string text) {
 }
 
 Element footer_notice(std::string text) {
-    return footer_line(std::move(text), ftxui::Color::RedLight);
+    auto line = footer_line(std::move(text), ftxui::Color::RedLight);
+    return theme().mono ? line | ftxui::bold : line;
 }
 
 Element action_bar(std::string text, int width) {
-    return ftxui::text(padded(std::move(text), width)) | ftxui::bold |
-           ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::Yellow);
+    auto line = ftxui::text(padded(std::move(text), width)) | ftxui::bold;
+    return theme().mono ? line | ftxui::inverted : line | fg(ftxui::Color::Black) |
+                                                            bg(ftxui::Color::Yellow);
 }
 
 Element list_row(std::string prefix, std::string size, std::string text, bool selected,
@@ -124,19 +291,20 @@ Element list_row(std::string prefix, std::string size, std::string text, bool se
     std::vector<Element> cells;
     if (!prefix.empty()) {
         cells.push_back(ftxui::text(std::move(prefix)) |
-                        ftxui::color(selected ? ftxui::Color::White : prefix_color));
+                        fg(selected ? ftxui::Color::White : prefix_color));
     }
     if (!size.empty()) {
         cells.push_back(ftxui::text(std::move(size)) |
-                        ftxui::color(selected ? ftxui::Color::White : ftxui::Color::Cyan));
+                        fg(selected ? ftxui::Color::White : ftxui::Color::Cyan));
         cells.push_back(ftxui::text("  "));
     }
     cells.push_back(ftxui::text(std::move(text)) |
-                    ftxui::color(selected ? ftxui::Color::White : text_color));
+                    fg(selected ? ftxui::Color::White : text_color));
     cells.push_back(ftxui::filler());
     auto row = ftxui::hbox(std::move(cells));
     if (selected) {
-        row = row | ftxui::bgcolor(ftxui::Color::BlueLight) | ftxui::bold;
+        row = row | ftxui::bold;
+        row = theme().mono ? row | ftxui::inverted : row | bg(ftxui::Color::BlueLight);
     }
     return row;
 }
@@ -144,10 +312,11 @@ Element list_row(std::string prefix, std::string size, std::string text, bool se
 Element text_row(std::string text, bool selected,
                  ftxui::Color color = ftxui::Color::White) {
     auto row = ftxui::hbox({ftxui::text(std::move(text)) |
-                                ftxui::color(selected ? ftxui::Color::White : color),
+                                fg(selected ? ftxui::Color::White : color),
                             ftxui::filler()});
     if (selected) {
-        row = row | ftxui::bgcolor(ftxui::Color::BlueLight) | ftxui::bold;
+        row = row | ftxui::bold;
+        row = theme().mono ? row | ftxui::inverted : row | bg(ftxui::Color::BlueLight);
     }
     return row;
 }
@@ -593,7 +762,7 @@ public:
             return ftxui::vbox({
                 header_bar(trf("large.title", root_.native())),
                 footer_hint(tr("large.filter_prompt")),
-                ftxui::text(prompt_text_ + "▏") | ftxui::bold | ftxui::color(ftxui::Color::White),
+                ftxui::text(prompt_text_ + "▏") | ftxui::bold | fg(ftxui::Color::White),
                 ftxui::filler(),
                 footer_line(tr("vim.prompt.keys")),
             });
@@ -1351,7 +1520,7 @@ public:
                 header_bar(tr("trash.title")),
                 footer_hint(tr(prompt_kind_ == PromptKind::search ? "trash.search_prompt" :
                                                                    "trash.age_prompt")),
-                ftxui::text(prompt_text_ + "▏") | ftxui::bold | ftxui::color(ftxui::Color::White),
+                ftxui::text(prompt_text_ + "▏") | ftxui::bold | fg(ftxui::Color::White),
                 ftxui::filler(),
                 footer_line(tr("vim.prompt.keys")),
             });
@@ -2305,6 +2474,7 @@ std::vector<HelpSection> help_sections() {
             {"Ctrl-f / Ctrl-b", tr("help.action.page")},
             {"5j / 3k", tr("help.action.count")},
             {"? / F1", tr("help.action.help")},
+            {"F2", tr("help.action.theme")},
             {"q", tr("help.action.quit")},
         }},
         {tr("help.section.overview"), {
@@ -2439,8 +2609,8 @@ public:
             } else {
                 body.push_back(ftxui::hbox({
                     ftxui::text(padded(line.keys, 24)) | ftxui::bold |
-                        ftxui::color(ftxui::Color::YellowLight),
-                    ftxui::text(line.action) | ftxui::color(ftxui::Color::White),
+                        fg(ftxui::Color::YellowLight),
+                    ftxui::text(line.action) | fg(ftxui::Color::White),
                     ftxui::filler(),
                 }));
             }
@@ -2498,6 +2668,11 @@ public:
         });
         auto root = renderer | ftxui::CatchEvent([this](Event event) {
             if (stack_.empty()) {
+                return true;
+            }
+            if (event == Event::F2) {
+                cycle_theme();
+                screen_.PostEvent(Event::Custom);
                 return true;
             }
             if (!stack_.back()->is_help()) {
@@ -2563,7 +2738,10 @@ private:
 
 }  // namespace
 
-int run_ftxui(const std::optional<std::filesystem::path>& directory) {
+int run_ftxui(const std::optional<std::filesystem::path>& directory, std::string_view theme_name) {
+    if (!set_theme(theme_name)) {
+        throw std::invalid_argument(tr("tui.bad_theme"));
+    }
     auto screen = ftxui::ScreenInteractive::Fullscreen();
     screen.TrackMouse(false);
 
