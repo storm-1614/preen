@@ -2,10 +2,44 @@
 #include "preen/scan.hpp"
 
 #include <cstdlib>
+#include <cwchar>
 #include <mutex>
 #include <thread>
 
 namespace preen::terminal {
+namespace {
+
+std::size_t text_columns(std::string_view text) {
+    std::size_t columns = 0;
+    std::mbstate_t decoder{};
+    while (!text.empty()) {
+        wchar_t character = 0;
+        const auto read = std::mbrtowc(&character, text.data(), text.size(), &decoder);
+        if (read == 0) {
+            break;
+        }
+        if (read == static_cast<std::size_t>(-1) || read == static_cast<std::size_t>(-2)) {
+            decoder = {};
+            text.remove_prefix(1);
+            ++columns;
+            continue;
+        }
+        const int width = wcwidth(character);
+        columns += width > 0 ? static_cast<std::size_t>(width) : 1;
+        text.remove_prefix(read);
+    }
+    return columns;
+}
+
+std::string pad_columns(std::string text, std::size_t width) {
+    const auto columns = text_columns(text);
+    if (columns < width) {
+        text.append(width - columns, ' ');
+    }
+    return text;
+}
+
+}  // namespace
 
 std::string_view source_label(DiskCategory category) {
     return ui::source_label(category);
@@ -48,34 +82,46 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
         erase();
         draw_line(0, width, tr("overview.title"), true);
         if (height >= 6) {
-            draw_line(1, width, tr("overview.columns"));
+            std::string columns(ui::overview_prefix_width, ' ');
+            columns += tr("overview.usage");
+            columns = pad_columns(std::move(columns), ui::overview_text_column);
+            columns += tr("overview.category");
+            draw_line(1, width, columns);
             const auto visible = static_cast<std::size_t>(height - 4);
             const auto first = current >= visible ? current + 1 - visible : 0;
             const std::lock_guard lock(usage_mutex);
             for (std::size_t i = first; i < rows && i - first < visible; ++i) {
-                std::string line;
+                std::string usage_text(ui::overview_usage_width, ' ');
+                std::string text;
                 if (i == sources.size()) {
-                    line = std::string(10, ' ') + "  " + tr("source.large_files") + "  " + home.native();
+                    text = tr("source.large_files");
+                    text += "  ";
+                    text += home.native();
                 } else {
                     if (!usage[i]) {
                         if (scan.get_stop_token().stop_requested()) {
-                            line = tr("overview.not_scanned");
+                            text = tr("overview.not_scanned");
                         } else {
-                            line = i == active_source ? tr("overview.scanning") : tr("overview.waiting");
+                            text = i == active_source ? tr("overview.scanning") :
+                                                        tr("overview.waiting");
                         }
                     } else if (usage[i]->missing) {
-                        line = tr("overview.not_found");
+                        text = tr("overview.not_found");
                     } else {
-                        line = size_column(usage[i]->bytes);
-                        if (usage[i]->partial) {
-                            line += " *";
-                        }
+                        usage_text = ui::overview_usage_column(usage[i]->bytes,
+                                                               usage[i]->partial);
                     }
-                    line += "  ";
-                    line += source_label(sources[i].category);
-                    line += "  ";
-                    line += sources[i].root.native();
+                    if (!text.empty()) {
+                        text += "  ";
+                    }
+                    text += source_label(sources[i].category);
+                    text += "  ";
+                    text += sources[i].root.native();
                 }
+                std::string line(ui::overview_prefix_width, ' ');
+                line += usage_text;
+                line += std::string(ui::overview_gap_width, ' ');
+                line += text;
                 draw_line(2 + static_cast<int>(i - first), width, line, i == current);
             }
             draw_line(height - 2, width, tr("overview.note"));

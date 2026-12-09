@@ -2293,7 +2293,12 @@ public:
         std::vector<Element> lines;
         lines.push_back(header_bar(tr("overview.title")));
         if (height >= 6) {
-            lines.push_back(footer_line(tr("overview.columns"), ftxui::Color::Cyan));
+            std::string columns(preen::ui::overview_prefix_width, ' ');
+            columns += tr("overview.usage");
+            columns = padded(std::move(columns),
+                             static_cast<int>(preen::ui::overview_text_column));
+            columns += tr("overview.category");
+            lines.push_back(footer_line(std::move(columns), ftxui::Color::Cyan));
             const auto capacity = page_capacity(height, 4);
             const auto visible = static_cast<std::size_t>(capacity);
             const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
@@ -2304,15 +2309,15 @@ public:
                     if (i == sources_.size()) {
                         // Keep the usage column empty but reserve its width so
                         // the category text lines up with the storage rows.
-                        row_elements.push_back(list_row("● ", std::string(10, ' '),
-                                                        std::string(tr("source.large_files")) + "  " +
-                                                            home_directory().native(),
-                                                        i == current_, ftxui::Color::White,
-                                                        ftxui::Color::Yellow));
+                        row_elements.push_back(list_row(
+                            "● ", std::string(preen::ui::overview_usage_width, ' '),
+                            std::string(tr("source.large_files")) + "  " +
+                                home_directory().native(),
+                            i == current_, ftxui::Color::White, ftxui::Color::Yellow));
                         continue;
                     }
                     std::string marker;
-                    std::string size_text;
+                    std::string size_text(preen::ui::overview_usage_width, ' ');
                     std::string text;
                     auto marker_color = ftxui::Color::GrayDark;
                     if (!usage_[i]) {
@@ -2336,12 +2341,12 @@ public:
                     } else {
                         marker = "● ";
                         marker_color = ftxui::Color::Green;
-                        size_text = preen::ui::size_column(usage_[i]->bytes);
-                        if (usage_[i]->partial) {
-                            size_text += " *";
-                        }
+                        size_text = preen::ui::overview_usage_column(
+                            usage_[i]->bytes, usage_[i]->partial);
                     }
-                    text += "  ";
+                    if (!text.empty()) {
+                        text += "  ";
+                    }
                     text += preen::ui::source_label(sources_[i].category);
                     text += "  ";
                     text += sources_[i].root.native();

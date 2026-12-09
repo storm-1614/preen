@@ -13,12 +13,28 @@
 
 namespace preen::ui {
 
+inline constexpr std::size_t size_column_width = 10;
+
 inline std::string size_column(std::uint64_t bytes) {
-    constexpr std::size_t width = 10;
     auto text = format_bytes(bytes);
-    if (text.size() < width) {
-        text.insert(0, width - text.size(), ' ');
+    if (text.size() < size_column_width) {
+        text.insert(0, size_column_width - text.size(), ' ');
     }
+    return text;
+}
+
+// Shared columns for the storage overview. The usage cell reserves room for
+// the partial-read marker so rows keep the same width whether or not it is
+// shown, and the category column starts at the same offset in the header.
+inline constexpr std::size_t overview_prefix_width = 2;
+inline constexpr std::size_t overview_usage_width = size_column_width + 2;
+inline constexpr std::size_t overview_gap_width = 2;
+inline constexpr std::size_t overview_text_column =
+    overview_prefix_width + overview_usage_width + overview_gap_width;
+
+inline std::string overview_usage_column(std::uint64_t bytes, bool partial) {
+    auto text = size_column(bytes);
+    text += partial ? " *" : "  ";
     return text;
 }
 
