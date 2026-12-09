@@ -58,6 +58,8 @@
 "large.result" = "Moved {0} / {1} files to Trash  ·  {2} in trash"
 "large.back_keys" = "Esc back to list  q quit"
 "large.moved" = "Moved to Trash"
+"large.indexed" = "Indexed  ·  ≥ {0}  ·  {1} matches  ·  updated {2}"
+"large.index_save_failed" = "Index updated in memory, but the database could not be saved"
 "scan.usage" = "Usage: preen [directory]"
 "cli.usage" = "Usage: preen-scan <directory>"
 "cli.columns" = "Allocated bytes\tEntry"

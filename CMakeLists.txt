@@ -6,6 +6,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate the compilation database")
 
 find_package(tomlplusplus CONFIG REQUIRED)
+find_package(SQLite3 REQUIRED)
 
 add_library(preen_core
     src/scan.cpp
@@ -21,7 +22,7 @@ add_library(preen_core
     src/trash.cpp)
 target_include_directories(preen_core PUBLIC include)
 target_compile_features(preen_core PUBLIC cxx_std_20)
-target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus)
+target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus SQLite::SQLite3)
 target_compile_definitions(preen_core PRIVATE
     PREEN_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
     PREEN_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
@@ -78,7 +79,7 @@ if(BUILD_TESTING)
     endforeach()
     add_executable(large_files_test tests/large_files_test.cpp)
     target_link_libraries(large_files_test PRIVATE preen_core)
-    foreach(test_name IN ITEMS ranking filters limit symlinks sparse cancellation trash trash_changed trash_safety missing)
+    foreach(test_name IN ITEMS ranking filters limit symlinks sparse cancellation trash trash_changed trash_safety index_roundtrip index_filter index_replace index_remove index_cache index_incremental index_missing missing)
         add_test(NAME large_files_${test_name} COMMAND large_files_test ${test_name})
         set_tests_properties(large_files_${test_name} PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     endforeach()

@@ -9,8 +9,11 @@
 #include <fnmatch.h>
 #include <linux/fs.h>
 #include <limits>
+#include <map>
 #include <optional>
 #include <queue>
+#include <set>
+#include <sqlite3.h>
 #include <string>
 #include <sys/syscall.h>
 #include <system_error>
@@ -189,6 +192,13 @@ namespace {
 
 std::error_code error_code_from(int code) {
     return {code, std::generic_category()};
+}
+
+bool same_index_entry(const LargeFile& left, const LargeFile& right) {
+    return left.allocated_bytes == right.allocated_bytes && left.device == right.device &&
+           left.inode == right.inode && left.size == right.size &&
+           left.modified_seconds == right.modified_seconds &&
+           left.modified_nanoseconds == right.modified_nanoseconds;
 }
 
 bool changed(const std::error_code& error) {
@@ -514,6 +524,469 @@ LargeFileTrashResult trash_large_files(const fs::path& root, std::span<const Lar
                                    target_root / "files" / *trash_name});
     }
     return result;
+}
+
+
+LargeFileResult filter_large_files(const LargeFileResult& source, const LargeFileFilter& filter) {
+    LargeFileResult result = source;
+    result.files.clear();
+    result.matched_files = 0;
+    const auto limit = filter.max_results == 0
+                           ? std::numeric_limits<std::size_t>::max()
+                           : filter.max_results;
+    for (const auto& file : source.files) {
+        if (file.allocated_bytes < filter.min_bytes || !accepted(filter, file.relative_path)) {
+            continue;
+        }
+        ++result.matched_files;
+        if (result.files.size() < limit) {
+            result.files.push_back(file);
+        }
+    }
+    return result;
+}
+
+namespace {
+
+fs::path default_index_path() {
+    if (const auto* value = std::getenv("XDG_CACHE_HOME"); value != nullptr) {
+        const fs::path path(value);
+        if (path.is_absolute()) {
+            return path / "preen" / "large-files.sqlite3";
+        }
+    }
+    if (const auto* home = std::getenv("HOME"); home != nullptr) {
+        const fs::path path(home);
+        if (path.is_absolute()) {
+            return path / ".cache" / "preen" / "large-files.sqlite3";
+        }
+    }
+    return {};
+}
+
+struct Database {
+    sqlite3* handle = nullptr;
+    ~Database() {
+        if (handle != nullptr) {
+            sqlite3_close(handle);
+        }
+    }
+};
+
+struct Statement {
+    sqlite3_stmt* handle = nullptr;
+    ~Statement() {
+        if (handle != nullptr) {
+            sqlite3_finalize(handle);
+        }
+    }
+};
+
+std::error_code database_error(sqlite3* db) {
+    return {sqlite3_errcode(db), std::system_category()};
+}
+
+bool exec(sqlite3* db, const char* sql, std::error_code& error) {
+    char* message = nullptr;
+    if (sqlite3_exec(db, sql, nullptr, nullptr, &message) != SQLITE_OK) {
+        error = database_error(db);
+        sqlite3_free(message);
+        return false;
+    }
+    return true;
+}
+
+bool open_database(const fs::path& path, bool writable, Database& database, std::error_code& error) {
+    const int flags = writable ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READONLY;
+    if (sqlite3_open_v2(path.c_str(), &database.handle, flags, nullptr) != SQLITE_OK) {
+        error = database_error(database.handle);
+        return false;
+    }
+    sqlite3_busy_timeout(database.handle, 5000);
+    return true;
+}
+
+bool create_schema(sqlite3* db, std::error_code& error) {
+    return exec(db, R"SQL(
+CREATE TABLE IF NOT EXISTS roots (
+    root TEXT PRIMARY KEY,
+    indexed_at INTEGER NOT NULL,
+    visited INTEGER NOT NULL,
+    files INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+    root TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    allocated_bytes INTEGER NOT NULL,
+    device INTEGER NOT NULL,
+    inode INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    modified_seconds INTEGER NOT NULL,
+    modified_nanoseconds INTEGER NOT NULL,
+    PRIMARY KEY (root, relative_path)
+);
+CREATE INDEX IF NOT EXISTS files_by_size
+    ON files(root, allocated_bytes DESC, relative_path);
+)SQL", error);
+}
+
+bool prepare(sqlite3* db, const char* sql, Statement& statement, std::error_code& error) {
+    if (sqlite3_prepare_v2(db, sql, -1, &statement.handle, nullptr) != SQLITE_OK) {
+        error = database_error(db);
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+LargeFileIndex::LargeFileIndex(fs::path database)
+    : database_(database.empty() ? default_index_path() : std::move(database)) {}
+
+std::optional<LargeFileResult> LargeFileIndex::load(const fs::path& root,
+                                                    const LargeFileFilter& filter) const {
+    if (database_.empty() || root.empty()) {
+        return std::nullopt;
+    }
+    const auto root_key = root.lexically_normal();
+
+    if (!cache_.loaded || cache_.root != root_key) {
+        Database database;
+        std::error_code error;
+        if (!open_database(database_, false, database, error)) {
+            return std::nullopt;
+        }
+
+        Statement roots;
+        if (!prepare(database.handle,
+                     "SELECT indexed_at, visited, files FROM roots WHERE root = ?", roots, error)) {
+            return std::nullopt;
+        }
+        const auto key = root_key.native();
+        sqlite3_bind_text(roots.handle, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(roots.handle) != SQLITE_ROW) {
+            return std::nullopt;
+        }
+
+        CachedIndex loaded;
+        loaded.root = root_key;
+        loaded.indexed_at = sqlite3_column_int64(roots.handle, 0);
+        loaded.visited = static_cast<std::uint64_t>(sqlite3_column_int64(roots.handle, 1));
+        loaded.indexed_files = static_cast<std::uint64_t>(sqlite3_column_int64(roots.handle, 2));
+
+        Statement files;
+        if (!prepare(database.handle,
+                     "SELECT relative_path, allocated_bytes, device, inode, size, "
+                     "modified_seconds, modified_nanoseconds "
+                     "FROM files WHERE root = ? "
+                     "ORDER BY allocated_bytes DESC, relative_path ASC",
+                     files, error)) {
+            return std::nullopt;
+        }
+        sqlite3_bind_text(files.handle, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+        for (;;) {
+            const int step = sqlite3_step(files.handle);
+            if (step == SQLITE_DONE) {
+                break;
+            }
+            if (step != SQLITE_ROW) {
+                return std::nullopt;
+            }
+            const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(files.handle, 0));
+            if (text == nullptr) {
+                continue;
+            }
+            LargeFile file;
+            file.relative_path = text;
+            file.path = root / file.relative_path;
+            file.allocated_bytes = static_cast<std::uint64_t>(sqlite3_column_int64(files.handle, 1));
+            file.device = static_cast<std::uintmax_t>(sqlite3_column_int64(files.handle, 2));
+            file.inode = static_cast<std::uintmax_t>(sqlite3_column_int64(files.handle, 3));
+            file.size = sqlite3_column_int64(files.handle, 4);
+            file.modified_seconds = sqlite3_column_int64(files.handle, 5);
+            file.modified_nanoseconds = sqlite3_column_int64(files.handle, 6);
+            loaded.files.push_back(std::move(file));
+        }
+        loaded.indexed_files = loaded.files.size();
+        loaded.loaded = true;
+        cache_ = std::move(loaded);
+    }
+
+    LargeFileResult all;
+    all.files = cache_.files;
+    all.visited = cache_.visited;
+    all.from_index = true;
+    all.indexed_at = cache_.indexed_at;
+    all.indexed_files = cache_.indexed_files;
+    return filter_large_files(all, filter);
+}
+
+bool LargeFileIndex::save(const fs::path& root, const LargeFileResult& result,
+                          std::error_code& error) const {
+    error.clear();
+    last_changes_ = {};
+    if (database_.empty() || root.empty()) {
+        error = error_code_from(EINVAL);
+        return false;
+    }
+    const auto root_key_path = root.lexically_normal();
+    const auto indexed_at = static_cast<std::int64_t>(std::time(nullptr));
+
+    // Update the in-memory cache with a delta, keeping unchanged entries as-is.
+    if (!cache_.loaded || cache_.root != root_key_path) {
+        cache_.files = result.files;
+        cache_.loaded = true;
+    } else {
+        std::map<std::string, std::size_t> positions;
+        std::set<fs::path> incoming;
+        cache_.files.reserve(std::max(cache_.files.size(), result.files.size()));
+        for (std::size_t i = 0; i < cache_.files.size(); ++i) {
+            positions[cache_.files[i].relative_path.native()] = i;
+        }
+        for (const auto& file : result.files) {
+            const auto key = file.relative_path.native();
+            incoming.insert(file.relative_path);
+            const auto found = positions.find(key);
+            if (found == positions.end()) {
+                cache_.files.push_back(file);
+            } else if (!same_index_entry(cache_.files[found->second], file)) {
+                cache_.files[found->second] = file;
+            }
+        }
+        std::erase_if(cache_.files, [&](const auto& file) {
+            return !incoming.contains(file.relative_path);
+        });
+        std::ranges::sort(cache_.files, [](const auto& left, const auto& right) {
+            if (left.allocated_bytes != right.allocated_bytes) {
+                return left.allocated_bytes > right.allocated_bytes;
+            }
+            return left.relative_path < right.relative_path;
+        });
+    }
+    cache_.root = root_key_path;
+    cache_.visited = result.visited;
+    cache_.indexed_files = result.files.size();
+    cache_.indexed_at = indexed_at;
+
+    if (database_.has_parent_path()) {
+        std::error_code directory_error;
+        fs::create_directories(database_.parent_path(), directory_error);
+        if (directory_error) {
+            error = directory_error;
+            return false;
+        }
+    }
+
+    Database database;
+    if (!open_database(database_, true, database, error) || !create_schema(database.handle, error)) {
+        return false;
+    }
+    if (!exec(database.handle, "BEGIN IMMEDIATE", error)) {
+        return false;
+    }
+    const auto rollback = [&] {
+        std::error_code ignored;
+        exec(database.handle, "ROLLBACK", ignored);
+    };
+
+    const auto root_key = root_key_path.native();
+    std::map<std::string, LargeFile> existing;
+    {
+        Statement rows;
+        if (!prepare(database.handle,
+                     "SELECT relative_path, allocated_bytes, device, inode, size, "
+                     "modified_seconds, modified_nanoseconds FROM files WHERE root = ?",
+                     rows, error)) {
+            rollback();
+            return false;
+        }
+        sqlite3_bind_text(rows.handle, 1, root_key.c_str(), -1, SQLITE_TRANSIENT);
+        for (;;) {
+            const int step = sqlite3_step(rows.handle);
+            if (step == SQLITE_DONE) {
+                break;
+            }
+            if (step != SQLITE_ROW) {
+                error = database_error(database.handle);
+                rollback();
+                return false;
+            }
+            const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(rows.handle, 0));
+            if (text == nullptr) {
+                continue;
+            }
+            LargeFile file;
+            file.relative_path = text;
+            file.path = root / file.relative_path;
+            file.allocated_bytes = static_cast<std::uint64_t>(sqlite3_column_int64(rows.handle, 1));
+            file.device = static_cast<std::uintmax_t>(sqlite3_column_int64(rows.handle, 2));
+            file.inode = static_cast<std::uintmax_t>(sqlite3_column_int64(rows.handle, 3));
+            file.size = sqlite3_column_int64(rows.handle, 4);
+            file.modified_seconds = sqlite3_column_int64(rows.handle, 5);
+            file.modified_nanoseconds = sqlite3_column_int64(rows.handle, 6);
+            existing[file.relative_path.native()] = std::move(file);
+        }
+    }
+
+    Statement upsert;
+    if (!prepare(database.handle,
+                 "INSERT INTO files(root, relative_path, allocated_bytes, device, inode, size, "
+                 "modified_seconds, modified_nanoseconds) VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+                 "ON CONFLICT(root, relative_path) DO UPDATE SET "
+                 "allocated_bytes = excluded.allocated_bytes, device = excluded.device, "
+                 "inode = excluded.inode, size = excluded.size, "
+                 "modified_seconds = excluded.modified_seconds, "
+                 "modified_nanoseconds = excluded.modified_nanoseconds",
+                 upsert, error)) {
+        rollback();
+        return false;
+    }
+    std::set<std::string> seen;
+    for (const auto& file : result.files) {
+        const auto relative = file.relative_path.native();
+        seen.insert(relative);
+        const auto found = existing.find(relative);
+        if (found != existing.end() && same_index_entry(found->second, file)) {
+            continue;
+        }
+        if (found == existing.end()) {
+            ++last_changes_.added;
+        } else {
+            ++last_changes_.updated;
+        }
+        sqlite3_bind_text(upsert.handle, 1, root_key.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(upsert.handle, 2, relative.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(upsert.handle, 3, static_cast<sqlite3_int64>(file.allocated_bytes));
+        sqlite3_bind_int64(upsert.handle, 4, static_cast<sqlite3_int64>(file.device));
+        sqlite3_bind_int64(upsert.handle, 5, static_cast<sqlite3_int64>(file.inode));
+        sqlite3_bind_int64(upsert.handle, 6, static_cast<sqlite3_int64>(file.size));
+        sqlite3_bind_int64(upsert.handle, 7, static_cast<sqlite3_int64>(file.modified_seconds));
+        sqlite3_bind_int64(upsert.handle, 8, static_cast<sqlite3_int64>(file.modified_nanoseconds));
+        if (sqlite3_step(upsert.handle) != SQLITE_DONE) {
+            error = database_error(database.handle);
+            rollback();
+            return false;
+        }
+        sqlite3_reset(upsert.handle);
+        sqlite3_clear_bindings(upsert.handle);
+    }
+
+    Statement erase;
+    if (!prepare(database.handle, "DELETE FROM files WHERE root = ? AND relative_path = ?",
+                 erase, error)) {
+        rollback();
+        return false;
+    }
+    for (const auto& [relative, file] : existing) {
+        if (seen.contains(relative)) {
+            continue;
+        }
+        ++last_changes_.removed;
+        sqlite3_bind_text(erase.handle, 1, root_key.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(erase.handle, 2, relative.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(erase.handle) != SQLITE_DONE) {
+            error = database_error(database.handle);
+            rollback();
+            return false;
+        }
+        sqlite3_reset(erase.handle);
+        sqlite3_clear_bindings(erase.handle);
+    }
+
+    Statement roots;
+    if (!prepare(database.handle,
+                 "INSERT INTO roots(root, indexed_at, visited, files) VALUES(?, ?, ?, ?) "
+                 "ON CONFLICT(root) DO UPDATE SET indexed_at = excluded.indexed_at, "
+                 "visited = excluded.visited, files = excluded.files",
+                 roots, error)) {
+        rollback();
+        return false;
+    }
+    sqlite3_bind_text(roots.handle, 1, root_key.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(roots.handle, 2, static_cast<sqlite3_int64>(indexed_at));
+    sqlite3_bind_int64(roots.handle, 3, static_cast<sqlite3_int64>(result.visited));
+    sqlite3_bind_int64(roots.handle, 4, static_cast<sqlite3_int64>(result.files.size()));
+    if (sqlite3_step(roots.handle) != SQLITE_DONE) {
+        error = database_error(database.handle);
+        rollback();
+        return false;
+    }
+
+    if (!exec(database.handle, "COMMIT", error)) {
+        rollback();
+        return false;
+    }
+    return true;
+}
+
+bool LargeFileIndex::remove(const fs::path& root, std::span<const fs::path> relative_paths,
+                            std::error_code& error) const {
+    error.clear();
+    if (database_.empty() || root.empty() || relative_paths.empty()) {
+        return true;
+    }
+    if (cache_.loaded && cache_.root == root.lexically_normal()) {
+        const std::set<fs::path> removed(relative_paths.begin(), relative_paths.end());
+        std::erase_if(cache_.files, [&](const auto& file) {
+            return removed.contains(file.relative_path);
+        });
+        cache_.indexed_files = cache_.files.size();
+    }
+    Database database;
+    if (!open_database(database_, true, database, error)) {
+        return false;
+    }
+    if (!exec(database.handle, "BEGIN IMMEDIATE", error)) {
+        return false;
+    }
+    const auto rollback = [&] {
+        std::error_code ignored;
+        exec(database.handle, "ROLLBACK", ignored);
+    };
+    Statement remove;
+    if (!prepare(database.handle, "DELETE FROM files WHERE root = ? AND relative_path = ?",
+                 remove, error)) {
+        rollback();
+        return false;
+    }
+    const auto root_key = root.lexically_normal().native();
+    for (const auto& relative : relative_paths) {
+        sqlite3_bind_text(remove.handle, 1, root_key.c_str(), -1, SQLITE_TRANSIENT);
+        const auto text = relative.native();
+        sqlite3_bind_text(remove.handle, 2, text.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(remove.handle) != SQLITE_DONE) {
+            error = database_error(database.handle);
+            rollback();
+            return false;
+        }
+        sqlite3_reset(remove.handle);
+        sqlite3_clear_bindings(remove.handle);
+    }
+    Statement update;
+    if (!prepare(database.handle,
+                 "UPDATE roots SET files = (SELECT COUNT(*) FROM files WHERE root = ?) "
+                 "WHERE root = ?", update, error)) {
+        rollback();
+        return false;
+    }
+    sqlite3_bind_text(update.handle, 1, root_key.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(update.handle, 2, root_key.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(update.handle) != SQLITE_DONE) {
+        error = database_error(database.handle);
+        rollback();
+        return false;
+    }
+    if (!exec(database.handle, "COMMIT", error)) {
+        rollback();
+        return false;
+    }
+    return true;
+}
+
+
+LargeFileIndex& shared_large_file_index() {
+    static LargeFileIndex index;
+    return index;
 }
 
 }  // namespace preen

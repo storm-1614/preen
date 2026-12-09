@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <future>
 #include <optional>
 #include <set>
@@ -34,6 +35,22 @@ std::vector<std::string> include_globs(const std::string& text) {
         return {text};
     }
     return {"*" + text + "*"};
+}
+
+std::string format_index_time(std::int64_t timestamp) {
+    if (timestamp <= 0) {
+        return {};
+    }
+    const std::time_t value = static_cast<std::time_t>(timestamp);
+    std::tm local{};
+    if (localtime_r(&value, &local) == nullptr) {
+        return {};
+    }
+    std::array<char, 32> buffer{};
+    if (std::strftime(buffer.data(), buffer.size(), "%Y-%m-%d %H:%M", &local) == 0) {
+        return {};
+    }
+    return buffer.data();
 }
 
 const char* outcome_label(LargeFileTrashState state) {
@@ -86,8 +103,41 @@ void show_large_files(const fs::path& root) {
     std::vector<std::size_t> pending;
     std::optional<LargeFileTrashResult> report;
     std::string notice;
+    auto& index = shared_large_file_index();
 
     const auto scanning = [&] { return future.valid(); };
+    const auto index_exclude_globs = [&] {
+        std::vector<std::string> globs;
+        const auto database = index.database();
+        if (database.empty()) {
+            return globs;
+        }
+        const auto relative = database.lexically_relative(root);
+        if (!relative.empty() && *relative.begin() != "..") {
+            globs.push_back(relative.native() + "*");
+        }
+        return globs;
+    };
+    const auto current_filter = [&] {
+        LargeFileFilter filter_value;
+        filter_value.min_bytes = thresholds[threshold] * 1024ULL * 1024ULL;
+        filter_value.max_results = max_results;
+        filter_value.include_globs = include_globs(filter);
+        filter_value.exclude_globs = index_exclude_globs();
+        return filter_value;
+    };
+    const auto load_index = [&]() -> bool {
+        auto loaded = index.load(root, current_filter());
+        if (!loaded) {
+            return false;
+        }
+        result = std::move(*loaded);
+        selection = 0;
+        selected.clear();
+        page = Page::list;
+        notice.clear();
+        return true;
+    };
     const auto finish = [&] {
         if (future.valid() &&
             future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
@@ -100,12 +150,24 @@ void show_large_files(const fs::path& root) {
             if (worker.joinable()) {
                 worker.join();
             }
+            if (!result.cancelled) {
+                const auto stored_files = result.files.size();
+                std::error_code save_error;
+                if (!index.save(root, result, save_error)) {
+                    notice = tr("large.index_save_failed");
+                } else {
+                    result.from_index = true;
+                    result.indexed_at = static_cast<std::int64_t>(std::time(nullptr));
+                    result.indexed_files = stored_files;
+                }
+            }
+            result = filter_large_files(result, current_filter());
             selection = 0;
             selected.clear();
             page = Page::list;
         }
     };
-    const auto start = [&] {
+    const auto start_scan = [&] {
         if (worker.joinable()) {
             worker.request_stop();
             worker.join();
@@ -119,14 +181,13 @@ void show_large_files(const fs::path& root) {
         page = Page::list;
         notice.clear();
         visited.store(0, std::memory_order_relaxed);
-        const auto min_bytes = thresholds[threshold] * 1024ULL * 1024ULL;
-        const auto globs = include_globs(filter);
+        const auto excludes = index_exclude_globs();
         std::packaged_task<LargeFileResult(std::stop_token)> task(
-            [root, min_bytes, globs, &visited](std::stop_token stop) {
+            [root, excludes, &visited](std::stop_token stop) {
                 LargeFileOptions options;
-                options.filter.min_bytes = min_bytes;
-                options.filter.max_results = max_results;
-                options.filter.include_globs = globs;
+                options.filter.min_bytes = large_file_index_floor;
+                options.filter.max_results = 0;
+                options.filter.exclude_globs = excludes;
                 options.stop = stop;
                 options.on_progress = [&visited](std::uint64_t count) {
                     visited.store(count, std::memory_order_relaxed);
@@ -135,6 +196,11 @@ void show_large_files(const fs::path& root) {
             });
         future = task.get_future();
         worker = std::jthread(std::move(task));
+    };
+    const auto refresh_index = [&] {
+        if (!load_index()) {
+            start_scan();
+        }
     };
 
     const auto toggle_all = [&] {
@@ -147,7 +213,7 @@ void show_large_files(const fs::path& root) {
         }
     };
 
-    start();
+    refresh_index();
     for (;;) {
         finish();
         int height, width;
@@ -170,9 +236,15 @@ void show_large_files(const fs::path& root) {
         } else {
             std::size_t rows = 0;
             if (page == Page::list) {
-                draw_line(1, width, trf("large.summary",
-                                        format_bytes(thresholds[threshold] * 1024ULL * 1024ULL),
-                                        result.matched_files, result.files.size()));
+                if (result.from_index) {
+                    draw_line(1, width, trf("large.indexed",
+                                            format_bytes(thresholds[threshold] * 1024ULL * 1024ULL),
+                                            result.matched_files, format_index_time(result.indexed_at)));
+                } else {
+                    draw_line(1, width, trf("large.summary",
+                                            format_bytes(thresholds[threshold] * 1024ULL * 1024ULL),
+                                            result.matched_files, result.files.size()));
+                }
                 draw_line(2, width, filter.empty() ? tr("large.no_filter") :
                                                       trf("large.filter", filter));
                 rows = result.files.size();
@@ -265,7 +337,7 @@ void show_large_files(const fs::path& root) {
             } else if (page == Page::list) {
                 return;
             } else if (page == Page::report) {
-                start();
+                refresh_index();
             } else {
                 page = Page::list;
                 selection = 0;
@@ -297,6 +369,16 @@ void show_large_files(const fs::path& root) {
                     }
                 }
                 report = trash_large_files(root, files);
+                std::vector<fs::path> moved;
+                for (std::size_t i = 0; i < report->outcomes.size() && i < files.size(); ++i) {
+                    if (report->outcomes[i].state == LargeFileTrashState::moved) {
+                        moved.push_back(files[i].relative_path);
+                    }
+                }
+                if (!moved.empty()) {
+                    std::error_code ignored;
+                    (void)index.remove(root, moved, ignored);
+                }
                 selected.clear();
                 pending.clear();
                 page = Page::report;
@@ -333,22 +415,22 @@ void show_large_files(const fs::path& root) {
                 notice = tr("large.no_issues");
             }
         } else if (key == 'r') {
-            start();
+            start_scan();
         } else if (key == '[') {
             if (threshold > 0) {
                 --threshold;
-                start();
+                refresh_index();
             }
         } else if (key == ']') {
             if (threshold + 1 < thresholds.size()) {
                 ++threshold;
-                start();
+                refresh_index();
             }
         } else if (key == '/') {
             const auto value = prompt(tr("large.filter_prompt"), height - 2, width);
             if (value) {
                 filter = *value;
-                start();
+                refresh_index();
             }
         } else if ((key == KEY_ENTER || key == '\r' || key == '\n' || key == 'l') &&
                    !result.files.empty()) {

@@ -14,6 +14,7 @@
 
 namespace fs = std::filesystem;
 using preen::find_large_files;
+using preen::LargeFileFilter;
 using preen::LargeFileOptions;
 using preen::LargeFileResult;
 
@@ -237,6 +238,180 @@ void test_trash_safety(const fs::path& root) {
             "rejected trash moves must leave both source and trash untouched");
 }
 
+void test_index_roundtrip(const fs::path& root) {
+    TempDirectory database_directory;
+    const auto database = database_directory.path / "index.sqlite3";
+    fs::create_directories(root / "sub");
+    write_bytes(root / "a.bin", 8 * 1024);
+    write_bytes(root / "sub" / "b.bin", 16 * 1024);
+    write_bytes(root / "sub" / "c.log", 4 * 1024);
+
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    options.filter.max_results = 0;
+    const auto scanned = find_large_files(root, options);
+    preen::LargeFileIndex index(database);
+    std::error_code error;
+    require(index.save(root, scanned, error), "index save should succeed");
+
+    LargeFileFilter filter;
+    filter.min_bytes = 1;
+    filter.max_results = 200;
+    const auto loaded = index.load(root, filter);
+    require(loaded && loaded->from_index && loaded->indexed_at > 0 &&
+                loaded->indexed_files == 3 && loaded->files.size() == 3,
+            "index load should return the stored files and timestamp");
+    require(loaded->files[0].relative_path == fs::path("sub") / "b.bin" &&
+                loaded->files[0].allocated_bytes == allocated(root / "sub" / "b.bin") &&
+                loaded->files[0].inode != 0 && loaded->files[0].device != 0,
+            "index load should preserve size order and file identity");
+}
+
+void test_index_filter(const fs::path& root) {
+    TempDirectory database_directory;
+    const auto database = database_directory.path / "index.sqlite3";
+    fs::create_directories(root / "sub");
+    write_bytes(root / "a.bin", 8 * 1024);
+    write_bytes(root / "sub" / "b.bin", 16 * 1024);
+    write_bytes(root / "sub" / "c.log", 12 * 1024);
+
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    options.filter.max_results = 0;
+    const auto scanned = find_large_files(root, options);
+    preen::LargeFileIndex index(database);
+    std::error_code error;
+    require(index.save(root, scanned, error), "index save should succeed");
+
+    LargeFileFilter filter;
+    filter.min_bytes = 8 * 1024;
+    filter.max_results = 1;
+    filter.include_globs = {"*.log"};
+    const auto loaded = index.load(root, filter);
+    require(loaded && loaded->matched_files == 1 && loaded->files.size() == 1 &&
+                loaded->files[0].relative_path == fs::path("sub") / "c.log",
+            "index load should apply threshold, glob and result limit");
+}
+
+void test_index_replace(const fs::path& root) {
+    TempDirectory database_directory;
+    const auto database = database_directory.path / "index.sqlite3";
+    write_bytes(root / "first", 8 * 1024);
+    write_bytes(root / "second", 16 * 1024);
+
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    options.filter.max_results = 0;
+    preen::LargeFileIndex index(database);
+    std::error_code error;
+    auto scanned = find_large_files(root, options);
+    require(index.save(root, scanned, error), "first index save should succeed");
+    fs::remove(root / "first");
+    scanned = find_large_files(root, options);
+    require(index.save(root, scanned, error), "replacement index save should succeed");
+
+    LargeFileFilter filter;
+    filter.min_bytes = 1;
+    const auto loaded = index.load(root, filter);
+    require(loaded && loaded->indexed_files == 1 && loaded->files.size() == 1 &&
+                loaded->files[0].relative_path == "second",
+            "saving an index should replace stale entries for the root");
+}
+
+void test_index_remove(const fs::path& root) {
+    TempDirectory database_directory;
+    const auto database = database_directory.path / "index.sqlite3";
+    write_bytes(root / "first", 8 * 1024);
+    write_bytes(root / "second", 16 * 1024);
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    options.filter.max_results = 0;
+    preen::LargeFileIndex index(database);
+    std::error_code error;
+    require(index.save(root, find_large_files(root, options), error),
+            "index save should succeed before removal");
+    const std::array<fs::path, 1> removed{"first"};
+    require(index.remove(root, removed, error), "index removal should succeed");
+
+    LargeFileFilter filter;
+    filter.min_bytes = 1;
+    const auto loaded = index.load(root, filter);
+    require(loaded && loaded->indexed_files == 1 && loaded->files.size() == 1 &&
+                loaded->files[0].relative_path == "second",
+            "index removal should delete only the selected entry");
+}
+
+void test_index_cache(const fs::path& root) {
+    TempDirectory database_directory;
+    const auto database = database_directory.path / "index.sqlite3";
+    write_bytes(root / "cached", 16 * 1024);
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    options.filter.max_results = 0;
+    preen::LargeFileIndex index(database);
+    std::error_code error;
+    require(index.save(root, find_large_files(root, options), error),
+            "index save should prime the in-memory cache");
+    fs::remove(database);
+
+    LargeFileFilter filter;
+    filter.min_bytes = 1;
+    const auto loaded = index.load(root, filter);
+    require(loaded && loaded->files.size() == 1 && loaded->files[0].relative_path == "cached",
+            "a loaded index should be reused from memory after the database disappears");
+    preen::LargeFileIndex fresh(database);
+    require(!fresh.load(root, filter),
+            "a new index instance must not see a removed database");
+}
+
+void test_index_incremental(const fs::path& root) {
+    TempDirectory database_directory;
+    const auto database = database_directory.path / "index.sqlite3";
+    write_bytes(root / "first", 8 * 1024);
+    write_bytes(root / "second", 16 * 1024);
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    options.filter.max_results = 0;
+    preen::LargeFileIndex index(database);
+    std::error_code error;
+    require(index.save(root, find_large_files(root, options), error),
+            "initial incremental save should succeed");
+    require(index.last_changes().added == 2 && index.last_changes().updated == 0 &&
+                index.last_changes().removed == 0,
+            "initial save should report both files as added");
+
+    require(index.save(root, find_large_files(root, options), error),
+            "unchanged save should succeed");
+    require(index.last_changes().added == 0 && index.last_changes().updated == 0 &&
+                index.last_changes().removed == 0,
+            "an unchanged rescan should not rewrite any file row");
+
+    write_bytes(root / "first", 12 * 1024);
+    fs::remove(root / "second");
+    write_bytes(root / "third", 20 * 1024);
+    require(index.save(root, find_large_files(root, options), error),
+            "changed save should succeed");
+    require(index.last_changes().added == 1 && index.last_changes().updated == 1 &&
+                index.last_changes().removed == 1,
+            "changed save should report added, updated and removed rows");
+
+    LargeFileFilter filter;
+    filter.min_bytes = 1;
+    const auto loaded = index.load(root, filter);
+    require(loaded && loaded->indexed_files == 2 && loaded->files.size() == 2 &&
+                loaded->files[0].relative_path == "third" &&
+                loaded->files[1].relative_path == "first",
+            "incremental updates should be reflected in the in-memory cache");
+}
+
+void test_index_missing(const fs::path& root) {
+    TempDirectory database_directory;
+    preen::LargeFileIndex index(database_directory.path / "missing.sqlite3");
+    LargeFileFilter filter;
+    filter.min_bytes = 1;
+    require(!index.load(root, filter), "a missing index should not produce results");
+}
+
 void test_missing(const fs::path& root) {
     const auto missing = root / "missing";
     const auto result = find_large_files(missing);
@@ -271,6 +446,20 @@ int main(int argc, char** argv) {
             test_trash_changed(root.path);
         } else if (name == "trash_safety") {
             test_trash_safety(root.path);
+        } else if (name == "index_roundtrip") {
+            test_index_roundtrip(root.path);
+        } else if (name == "index_filter") {
+            test_index_filter(root.path);
+        } else if (name == "index_replace") {
+            test_index_replace(root.path);
+        } else if (name == "index_remove") {
+            test_index_remove(root.path);
+        } else if (name == "index_cache") {
+            test_index_cache(root.path);
+        } else if (name == "index_incremental") {
+            test_index_incremental(root.path);
+        } else if (name == "index_missing") {
+            test_index_missing(root.path);
         } else if (name == "missing") {
             test_missing(root.path);
         } else {

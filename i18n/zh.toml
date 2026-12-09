@@ -57,6 +57,8 @@
 "large.result" = "已移入回收站 {0} / {1} 个文件  ·  回收站占用 {2}"
 "large.back_keys" = "Esc 返回列表  q 退出"
 "large.moved" = "已移入回收站"
+"large.indexed" = "索引  ·  ≥ {0}  ·  匹配 {1} 个  ·  更新于 {2}"
+"large.index_save_failed" = "索引已在内存更新，但数据库保存失败"
 "scan.usage" = "用法：preen [目录]"
 "cli.usage" = "用法：preen-scan <目录>"
 "cli.columns" = "分配字节\t条目"

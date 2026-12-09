@@ -7,7 +7,7 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 ## Features
 
 - **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only.
-- **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash.
+- **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash. A SQLite index makes reopening the finder and changing the threshold or filter instant; the index is loaded into memory on first use and kept until preen exits, while SQLite remains the durable store. Press `r` to refresh it.
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. Other files under `/var/log` stay read-only. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
@@ -16,12 +16,12 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Build and run
 
-The source build is tested on Arch Linux. It requires a C++20 compiler and standard library with `std::format`, CMake, Ninja, pkg-config, ncursesw, and toml++. The default FTXUI build also needs network access at configure time unless an installed FTXUI 6.1 package is found; pass `-DPREEN_FTXUI=OFF` for an offline ncurses-only build.
+The source build is tested on Arch Linux. It requires a C++20 compiler and standard library with `std::format`, CMake, Ninja, pkg-config, ncursesw, sqlite, and toml++. The default FTXUI build also needs network access at configure time unless an installed FTXUI 6.1 package is found; pass `-DPREEN_FTXUI=OFF` for an offline ncurses-only build.
 
 On Arch Linux, install the build dependencies:
 
 ```sh
-sudo pacman -S --needed base-devel cmake ninja ncurses tomlplusplus
+sudo pacman -S --needed base-devel cmake ninja ncurses sqlite tomlplusplus
 ```
 
 Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install, and also authenticates through `sudo`. Launch preen itself as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
@@ -110,7 +110,7 @@ Selecting a folder selects only files matched by a cleanup rule. For application
 
 Select **Large files** in the storage overview, alongside the cache, log, temporary-file, and trash entries, to scan your home directory. Results are regular files at or above the selected threshold, ranked by allocated space; symbolic links are not followed and other mounted filesystems are skipped.
 
-Use `[` / `]` to lower or raise the threshold (16 MiB to 4 GiB), `/` to filter by a path glob or substring, `Enter` for file details, `e` for read errors, and `r` to rescan. Press `Space` to select files, `a` to select all or clear, and `d` to review; press `y` on the confirmation screen to move the selected files into the home trash. Before moving, preen rechecks each file's identity and refuses symbolic links, directories, changed files, paths outside the scanned root, and files already inside the trash. Moving a file into the trash does not free disk space until the trash is emptied from the Home trash screen. The default threshold is 64 MiB and the screen keeps the largest 200 matches.
+The first scan stores files at or above 16 MiB in `$XDG_CACHE_HOME/preen/large-files.sqlite3` (default `~/.cache/preen/large-files.sqlite3`). Reopening the screen, changing the threshold, or applying a filter queries this index instead of rescanning the filesystem; press `r` to refresh it. The index records file identity for the safety checks used when moving files to the trash. Within one preen process the full index is loaded into memory once on first use and reused until exit; the SQLite file remains for the next run. Refreshing still walks and stats the filesystem, but only changed rows are written to SQLite and only changed entries are applied to the in-memory index. Use `[` / `]` to lower or raise the threshold (16 MiB to 4 GiB), `/` to filter by a path glob or substring, `Enter` for file details, `e` for read errors, and `r` to refresh the index. Press `Space` to select files, `a` to select all or clear, and `d` to review; press `y` on the confirmation screen to move the selected files into the home trash. Before moving, preen rechecks each file's identity and refuses symbolic links, directories, changed files, paths outside the scanned root, and files already inside the trash. Moving a file into the trash does not free disk space until the trash is emptied from the Home trash screen. The default threshold is 64 MiB and the screen keeps the largest 200 matches.
 
 ### System logs
 

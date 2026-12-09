@@ -62,6 +62,22 @@ fs::path home_directory() {
     return fs::path(".");
 }
 
+std::string format_index_time(std::int64_t timestamp) {
+    if (timestamp <= 0) {
+        return {};
+    }
+    const std::time_t value = static_cast<std::time_t>(timestamp);
+    std::tm local{};
+    if (localtime_r(&value, &local) == nullptr) {
+        return {};
+    }
+    std::array<char, 32> buffer{};
+    if (std::strftime(buffer.data(), buffer.size(), "%Y-%m-%d %H:%M", &local) == 0) {
+        return {};
+    }
+    return buffer.data();
+}
+
 struct ViewSize {
     int width;
     int height;
@@ -670,20 +686,25 @@ public:
     explicit LargeFileJob(ftxui::ScreenInteractive& screen) : screen_(screen) {}
     ~LargeFileJob() { cancel(); }
 
-    void start(fs::path root, std::uint64_t min_bytes, std::vector<std::string> include_globs) {
+    void start(fs::path root, std::uint64_t min_bytes, std::size_t max_results,
+               std::vector<std::string> include_globs,
+               std::vector<std::string> exclude_globs) {
         cancel();
         visited_.store(0, std::memory_order_relaxed);
         last_post_.store(0, std::memory_order_relaxed);
         std::promise<LargeFileResult> promise;
         future_ = promise.get_future();
         worker_ = std::jthread(
-            [this, root = std::move(root), min_bytes, include_globs = std::move(include_globs),
+            [this, root = std::move(root), min_bytes, max_results,
+             include_globs = std::move(include_globs),
+             exclude_globs = std::move(exclude_globs),
              promise = std::move(promise)](std::stop_token stop) mutable {
                 try {
                     LargeFileOptions options;
                     options.filter.min_bytes = min_bytes;
-                    options.filter.max_results = 200;
+                    options.filter.max_results = max_results;
                     options.filter.include_globs = std::move(include_globs);
+                    options.filter.exclude_globs = std::move(exclude_globs);
                     options.stop = stop;
                     options.on_progress = [this](std::uint64_t count) {
                         visited_.store(count, std::memory_order_relaxed);
@@ -796,19 +817,11 @@ public:
     void OnResume(bool) override {
         if (!started_) {
             started_ = true;
-            start_scan();
+            refresh();
             return;
         }
         if (job_.ready()) {
-            try {
-                result_ = job_.take();
-            } catch (const std::exception& error) {
-                result_ = {};
-                notice_ = error.what();
-            }
-            selected_.clear();
-            page_ = Page::list;
-            cursor_ = 0;
+            finish_job();
         }
     }
 
@@ -841,8 +854,14 @@ public:
         }
 
         if (page_ == Page::list) {
-            lines.push_back(footer_hint(trf("large.summary", preen::format_bytes(min_bytes()),
-                                            result_.matched_files, result_.files.size())));
+            if (result_.from_index) {
+                lines.push_back(footer_hint(trf("large.indexed", preen::format_bytes(min_bytes()),
+                                                result_.matched_files,
+                                                format_index_time(result_.indexed_at))));
+            } else {
+                lines.push_back(footer_hint(trf("large.summary", preen::format_bytes(min_bytes()),
+                                                result_.matched_files, result_.files.size())));
+            }
             lines.push_back(footer_line(filter_.empty() ? tr("large.no_filter") :
                                                           trf("large.filter", filter_),
                                         ftxui::Color::Cyan));
@@ -937,15 +956,7 @@ public:
     Transition OnEvent(const Event& event) override {
         if (event == Event::Custom) {
             if (job_.ready()) {
-                try {
-                    result_ = job_.take();
-                } catch (const std::exception& error) {
-                    result_ = {};
-                    notice_ = error.what();
-                }
-                selected_.clear();
-                page_ = Page::list;
-                cursor_ = 0;
+                finish_job();
             }
             return {};
         }
@@ -957,7 +968,7 @@ public:
                 prompt_active_ = false;
                 filter_ = prompt_text_;
                 prompt_text_.clear();
-                start_scan();
+                refresh();
             } else if (event == Event::Backspace) {
                 erase_last_utf8(prompt_text_);
             } else if (event.is_character() && prompt_text_.size() < 240) {
@@ -981,7 +992,7 @@ public:
                 return Transition::pop(false);
             }
             if (page_ == Page::report) {
-                start_scan();
+                refresh();
             } else {
                 page_ = Page::list;
                 cursor_ = 0;
@@ -1008,6 +1019,16 @@ public:
                     }
                 }
                 report_ = preen::trash_large_files(root_, files);
+                std::vector<fs::path> moved;
+                for (std::size_t i = 0; i < report_->outcomes.size() && i < files.size(); ++i) {
+                    if (report_->outcomes[i].state == LargeFileTrashState::moved) {
+                        moved.push_back(files[i].relative_path);
+                    }
+                }
+                if (!moved.empty()) {
+                    std::error_code ignored;
+                    (void)index_.remove(root_, moved, ignored);
+                }
                 selected_.clear();
                 pending_.clear();
                 page_ = Page::report;
@@ -1059,12 +1080,12 @@ public:
         } else if (is_char(event, "[")) {
             if (threshold_ > 0) {
                 --threshold_;
-                start_scan();
+                refresh();
             }
         } else if (is_char(event, "]")) {
             if (threshold_ + 1 < thresholds.size()) {
                 ++threshold_;
-                start_scan();
+                refresh();
             }
         } else if (is_char(event, "/")) {
             vim_.reset();
@@ -1092,6 +1113,7 @@ private:
     static constexpr std::array<std::uint64_t, 8> thresholds = {
         16, 32, 64, 128, 256, 512, 1024, 4096,
     };
+    static constexpr std::size_t max_results = 200;
 
     [[nodiscard]] std::uint64_t min_bytes() const {
         return thresholds[threshold_] * 1024ULL * 1024ULL;
@@ -1133,6 +1155,65 @@ private:
         return {"*" + text + "*"};
     }
 
+    [[nodiscard]] std::vector<std::string> index_exclude_globs() const {
+        std::vector<std::string> globs;
+        const auto database = index_.database();
+        if (database.empty()) {
+            return globs;
+        }
+        const auto relative = database.lexically_relative(root_);
+        if (!relative.empty() && *relative.begin() != "..") {
+            globs.push_back(relative.native() + "*");
+        }
+        return globs;
+    }
+
+    [[nodiscard]] LargeFileFilter current_filter() const {
+        LargeFileFilter filter;
+        filter.min_bytes = min_bytes();
+        filter.max_results = max_results;
+        filter.include_globs = include_globs(filter_);
+        filter.exclude_globs = index_exclude_globs();
+        return filter;
+    }
+
+    [[nodiscard]] bool load_index() {
+        auto loaded = index_.load(root_, current_filter());
+        if (!loaded) {
+            return false;
+        }
+        result_ = std::move(*loaded);
+        cursor_ = 0;
+        selected_.clear();
+        page_ = Page::list;
+        notice_.clear();
+        return true;
+    }
+
+    void finish_job() {
+        try {
+            result_ = job_.take();
+        } catch (const std::exception& error) {
+            result_ = {};
+            notice_ = error.what();
+        }
+        if (!result_.cancelled) {
+            const auto stored_files = result_.files.size();
+            std::error_code error;
+            if (!index_.save(root_, result_, error)) {
+                notice_ = tr("large.index_save_failed");
+            } else {
+                result_.from_index = true;
+                result_.indexed_at = static_cast<std::int64_t>(std::time(nullptr));
+                result_.indexed_files = stored_files;
+            }
+        }
+        result_ = preen::filter_large_files(result_, current_filter());
+        selected_.clear();
+        page_ = Page::list;
+        cursor_ = 0;
+    }
+
     void start_scan() {
         result_ = {};
         cursor_ = 0;
@@ -1141,7 +1222,13 @@ private:
         report_.reset();
         page_ = Page::list;
         notice_.clear();
-        job_.start(root_, min_bytes(), include_globs(filter_));
+        job_.start(root_, preen::large_file_index_floor, 0, {}, index_exclude_globs());
+    }
+
+    void refresh() {
+        if (!load_index()) {
+            start_scan();
+        }
     }
 
     static void erase_last_utf8(std::string& text) {
@@ -1158,6 +1245,7 @@ private:
     ftxui::ScreenInteractive& screen_;
     fs::path root_;
     LargeFileJob job_;
+    LargeFileIndex& index_ = preen::shared_large_file_index();
     LargeFileResult result_;
     std::size_t cursor_ = 0;
     std::size_t threshold_ = 2;

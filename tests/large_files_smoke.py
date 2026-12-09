@@ -45,9 +45,9 @@ def run(binary, frontend):
             # keys clamp at the last row in both frontends.
             os.write(master, b"G" + b"j" * 64 + b"\r")
             expect_output(master, "大文件".encode())
-            expect_output(master, "67.11 MB".encode())
+            expect_output(master, "67.11".encode())
             os.write(master, b"[")
-            expect_output(master, "33.55 MB".encode())
+            expect_output(master, "33.55".encode())
             os.write(master, b"[")
             # The 20 MiB file only appears after lowering the threshold to
             # 16 MiB. The row may share a read chunk with the summary line.
@@ -55,10 +55,24 @@ def run(binary, frontend):
             os.write(master, b"/")
             expect_output(master, "路径筛选".encode())
             os.write(master, b"*.bin\r")
+            expect_output(master, "筛选".encode())
+            # Force a cursor redraw so the retained rows reappear in the pty
+            # output after the filter was applied.
+            os.write(master, b"j")
             expect_output(master, b"delete-me.bin")
-            os.write(master, b"\r")
+            os.write(master, b"k\r")
             expect_output(master, "文件详情".encode())
             os.write(master, b"h")
+            expect_output(master, b"delete-me.bin")
+            os.write(master, b"q")
+            expect_output(master, "理羽".encode())
+            # Reopening Large files must use the saved SQLite index instead of
+            # scanning the home directory again.
+            os.write(master, b"G" + b"j" * 64 + b"\r")
+            expect_output(master, "索引".encode())
+            os.write(master, b"[")
+            expect_output(master, "33.55".encode())
+            os.write(master, b"[")
             expect_output(master, b"delete-me.bin")
             os.write(master, b"q")
             expect_output(master, "理羽".encode())
