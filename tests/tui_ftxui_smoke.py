@@ -1,0 +1,334 @@
+import errno
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+from tui_smoke import expect_output
+
+
+def open_terminal(arguments, environment):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
+    process = subprocess.Popen(
+        arguments,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=environment,
+    )
+    os.close(slave)
+    return master, process
+
+
+def base_environment(**extra):
+    return {
+        **os.environ,
+        "TERM": "xterm",
+        "LC_ALL": "C.UTF-8",
+        "PREEN_LANG": "en",
+        **extra,
+    }
+
+
+def navigation(binary, root):
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment()
+    )
+    try:
+        expect_output(master, b"root-file")
+        os.write(master, b"\r")
+        expect_output(master, b"only-here")
+        os.write(master, b"\r")
+        expect_output(master, b"File details")
+        os.write(master, b"h")
+        expect_output(master, b"only-here")
+        os.write(master, b"h")
+        expect_output(master, b"root-file")
+        os.write(master, b"G")
+        os.write(master, b"\r")
+        expect_output(master, b"File details")
+        os.write(master, b"h")
+        os.write(master, b"gg")
+        os.write(master, b"\r")
+        expect_output(master, b"only-here")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def colors(binary, root):
+    (root / "root-file").write_bytes(b"x")
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment()
+    )
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            readable, _, _ = select.select([master], [], [], 0.1)
+            if readable:
+                try:
+                    output.extend(os.read(master, 65536))
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+            if b"root-file" in output and all(
+                sequence in output
+                for sequence in (b"\x1b[44m", b"\x1b[43m", b"\x1b[36m")
+            ):
+                break
+        assert b"\x1b[44m" in output, "missing blue title bar"
+        assert b"\x1b[43m" in output, "missing yellow preview badge"
+        assert b"\x1b[36m" in output, "missing cyan size column"
+        assert b"\x1b[104m" in output, "missing selected-row highlight"
+        assert b"\x1b[97m" in output, "missing white key hints"
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def default(binary, root):
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment()
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            readable, _, _ = select.select([master], [], [], 0.1)
+            if readable:
+                try:
+                    output.extend(os.read(master, 65536))
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+            if b"root-file" in output and b"FTXUI" in output:
+                break
+        assert b"FTXUI" in output, "default frontend badge missing"
+        assert b"\x1b[43m" in output, "default frontend is not FTXUI"
+        assert b"root-file" in output
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def environment(binary, root):
+    (root / "root-file").write_bytes(b"x")
+    master, process = open_terminal(
+        [binary, str(root)], base_environment(PREEN_TUI="ftxui")
+    )
+    try:
+        expect_output(master, b"root-file")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def vim_motion(binary, root):
+    for index in range(30):
+        (root / f"item-{index:02d}").write_bytes(b"x" * ((index + 1) * 8192))
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment()
+    )
+    try:
+        expect_output(master, b"item-29")
+        os.write(master, b"G")
+        os.write(master, b"\r")
+        expect_output(master, b"item-00")
+        os.write(master, b"h")
+        os.write(master, b"gg")
+        os.write(master, b"3j")
+        os.write(master, b"\r")
+        expect_output(master, b"item-26")
+        os.write(master, b"h")
+        os.write(master, b"5k")
+        os.write(master, b"\r")
+        expect_output(master, b"item-29")
+        os.write(master, b"h")
+        os.write(master, b"\x04")
+        os.write(master, b"\r")
+        expect_output(master, b"item-20")
+        os.write(master, b"h")
+        os.write(master, b"\x15")
+        os.write(master, b"\r")
+        expect_output(master, b"item-29")
+        os.write(master, b"qq")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def cleanup(binary, root):
+    thumbnails = root / "thumbnails" / "normal"
+    thumbnails.mkdir(parents=True)
+    selected = thumbnails / ("a" * 32 + ".png")
+    unselected = thumbnails / ("b" * 32 + ".png")
+    selected.write_bytes(b"selected")
+    unselected.write_bytes(b"unselected")
+    master, process = open_terminal(
+        [binary, "--ui=ftxui"],
+        base_environment(PREEN_LANG="zh-CN", XDG_CACHE_HOME=str(root)),
+    )
+    try:
+        expect_output(master, "理羽 · 存储总览".encode())
+        os.write(master, b"\r")
+        expect_output(master, b"thumbnails")
+        os.write(master, b"c")
+        expect_output(master, b"normal/")
+        os.write(master, b"\r")
+        expect_output(master, b"a" * 32 + b".png")
+        assert selected.exists() and unselected.exists()
+        os.write(master, b" ")
+        os.write(master, b"d")
+        expect_output(master, "确认清理".encode())
+        assert selected.exists() and unselected.exists()
+        os.write(master, b"y")
+        expect_output(master, "清理结果".encode())
+        assert not selected.exists()
+        assert unselected.exists()
+        os.write(master, b"q")
+        expect_output(master, b"thumbnails")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def yay_directory(binary, root):
+    project = root / "yay" / "example"
+    project.mkdir(parents=True)
+    archive = project / "example-1-1-any.pkg.tar.zst"
+    archive.write_bytes(b"archived package" * 4096)
+    recipe = project / "PKGBUILD"
+    recipe.write_bytes(b"recipe")
+    other_cache = root / "chromium" / "Default" / "Cache" / "Cache_Data"
+    other_cache.mkdir(parents=True)
+    retained_cache = other_cache / "0123456789abcdef_0"
+    retained_cache.write_bytes(b"another application's cache")
+    master, process = open_terminal(
+        [binary, "--ui=ftxui"],
+        base_environment(PREEN_LANG="zh-CN", XDG_CACHE_HOME=str(root)),
+    )
+    try:
+        expect_output(master, "理羽 · 存储总览".encode())
+        os.write(master, b"\r")
+        expect_output(master, b"yay")
+        os.write(master, b" ")
+        expect_output(master, b"yay/")
+        assert archive.exists()
+        os.write(master, b"d")
+        expect_output(master, "确认清理".encode())
+        assert archive.exists()
+        os.write(master, b"y")
+        expect_output(master, "清理结果".encode())
+        assert not archive.exists()
+        assert recipe.exists() and retained_cache.exists()
+        os.write(master, b"q")
+        expect_output(master, b"yay")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def trash(binary, root):
+    import datetime
+
+    trash_root = root / "Trash"
+    (trash_root / "files").mkdir(parents=True)
+    (trash_root / "info").mkdir()
+    cache = root / "cache"
+    cache.mkdir()
+    for name, days in (("month-old", 45), ("recent", 2)):
+        (trash_root / "files" / name).write_text(name)
+        date = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime(
+            "%Y-%m-%dT%H:%M:%S"
+        )
+        (trash_root / "info" / f"{name}.trashinfo").write_text(
+            f"[Trash Info]\nPath={root}/{name}\nDeletionDate={date}\n"
+        )
+    master, process = open_terminal(
+        [binary, "--ui=ftxui"],
+        base_environment(XDG_DATA_HOME=str(root), XDG_CACHE_HOME=str(cache)),
+    )
+    try:
+        expect_output(master, b"Home trash")
+        os.write(master, b"jjjjjjjj\r")
+        expect_output(master, b"Newest deletions first")
+        os.write(master, b"D")
+        expect_output(master, b"Deleted at least how many days ago?")
+        os.write(master, b"30\r")
+        expect_output(master, b"Permanently delete these trash items?")
+        assert (trash_root / "files" / "recent").exists()
+        assert (trash_root / "files" / "month-old").exists()
+        os.write(master, b"y")
+        expect_output(master, b"Trash operation results")
+        assert (trash_root / "files" / "recent").exists()
+        assert not (trash_root / "files" / "month-old").exists()
+        os.write(master, b"qq")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def main():
+    binary = sys.argv[1]
+    mode = sys.argv[2]
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        if mode == "navigation":
+            (root / "nested").mkdir()
+            (root / "nested" / "only-here").write_bytes(b"x" * 32768)
+            (root / "root-file").write_bytes(b"x")
+            navigation(binary, root)
+        elif mode == "colors":
+            colors(binary, root)
+        elif mode == "default":
+            default(binary, root)
+        elif mode == "environment":
+            environment(binary, root)
+        elif mode == "vim_motion":
+            vim_motion(binary, root)
+        elif mode == "cleanup":
+            cleanup(binary, root)
+        elif mode == "yay_directory":
+            yay_directory(binary, root)
+        elif mode == "trash":
+            trash(binary, root)
+        else:
+            raise SystemExit(f"unknown mode {mode}")
+
+
+if __name__ == "__main__":
+    main()

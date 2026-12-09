@@ -14,7 +14,7 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Build and run
 
-The source build is tested on Arch Linux. It requires a C++20 compiler and standard library with `std::format`, CMake, Ninja, pkg-config, ncursesw, and toml++.
+The source build is tested on Arch Linux. It requires a C++20 compiler and standard library with `std::format`, CMake, Ninja, pkg-config, ncursesw, and toml++. The default FTXUI build also needs network access at configure time unless an installed FTXUI 6.1 package is found; pass `-DPREEN_FTXUI=OFF` for an offline ncurses-only build.
 
 On Arch Linux, install the build dependencies:
 
@@ -41,6 +41,43 @@ PREEN_LANG=zh-CN ./build/preen
 ```
 
 ## Using the TUI
+
+FTXUI is the default interface, with the same screens and cleanup behaviour as
+the original ncurses UI plus vim-style motions and a colour-coded layout:
+
+```sh
+./build/preen                    # FTXUI (default)
+./build/preen --ui=ncurses       # original ncurses interface
+PREEN_TUI=ncurses ./build/preen  # original ncurses interface
+./build/preen "$HOME/.cache"     # FTXUI, opening one directory
+```
+
+CMake uses an installed FTXUI 6.1 package when available and otherwise fetches
+FTXUI v6.1.9 from upstream at configure time. Configure with
+`-DPREEN_FTXUI=OFF` to omit it; the ncurses interface then becomes the default.
+The blue title bar and yellow `FTXUI` badge distinguish the default interface;
+selected rows use a bright blue background, sizes are cyan, folders are yellow,
+status or result rows use green, yellow, and red, and the bottom key hints are
+bright white.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | Move down or up |
+| `gg` / `G` | Jump to the first or last item |
+| `Ctrl-d` / `Ctrl-u` | Move half a page |
+| `Ctrl-f` / `Ctrl-b` | Move a full page |
+| `5j`, `3k` | Repeat a motion with a count |
+| `Enter` / `l` | Open a category, directory, file details, or a package's candidate list |
+| `Space` | Select a marked item or toggle a cleanup candidate |
+| `a` | Select all or clear the current list |
+| `c` | Open cleanup preview in the application or Pacman cache view |
+| `[` / `]` | Lower or raise the retention count in Pacman cleanup |
+| `d` | Review the selected cleanup |
+| `y` | Apply the cleanup from the confirmation screen |
+| `h` / `q` | Go back or quit, as shown in the footer |
+
+The original ncurses key bindings remain available with `--ui=ncurses` or
+`PREEN_TUI=ncurses`.
 
 | Key | Action |
 | --- | --- |

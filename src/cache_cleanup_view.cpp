@@ -1,4 +1,5 @@
 #include "terminal_view.hpp"
+#include "cleanup_rows.hpp"
 #include "preen/cache_cleanup.hpp"
 
 #include <algorithm>
@@ -9,47 +10,13 @@
 namespace preen::terminal {
 namespace {
 
+using preen::ui::CandidateRow;
+using preen::ui::rows_in;
+
 enum class Page { preview, issues, confirm, report };
 
 std::string_view outcome_label(CleanupState state) {
-    switch (state) {
-    case CleanupState::removed:
-        return tr("cleanup.removed");
-    case CleanupState::skipped:
-        return tr("cleanup.skipped");
-    case CleanupState::failed:
-        return tr("cleanup.failed");
-    }
-    return "";
-}
-
-struct CandidateRow {
-    std::filesystem::path name;
-    bool folder = false;
-    std::vector<std::size_t> members;
-    std::uint64_t bytes = 0;
-};
-
-std::vector<CandidateRow> rows_in(const std::vector<CleanupCandidate>& candidates,
-                                  const std::filesystem::path& folder) {
-    std::map<std::filesystem::path, CandidateRow> by_name;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto relative = candidates[i].relative_path.lexically_relative(folder);
-        if (relative.empty() || *relative.begin() == "..") {
-            continue;
-        }
-        const auto name = *relative.begin();
-        auto& row = by_name[name];
-        row.folder = std::next(relative.begin()) != relative.end();
-        row.members.push_back(i);
-        row.bytes += candidates[i].estimated_bytes;
-    }
-    std::vector<CandidateRow> rows;
-    for (auto& [name, row] : by_name) {
-        row.name = name;
-        rows.push_back(std::move(row));
-    }
-    return rows;
+    return preen::ui::cleanup_outcome_label(state);
 }
 
 }  // namespace
@@ -154,6 +121,8 @@ bool show_user_cache_cleanup(const std::filesystem::path& cache_home,
                     line += size_column(entry.bytes) + "  " + entry.name.native();
                     if (entry.folder) {
                         line += "/  (" + trf("common.item_count", entry.members.size()) + ")";
+                    } else if (entry.directory) {
+                        line += "/";
                     }
                 }
                 draw_line(3 + static_cast<int>(index - first), width, line, index == current);

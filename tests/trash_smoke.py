@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as directory:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
     with subprocess.Popen(
-        [sys.argv[1]], stdin=slave, stdout=slave, stderr=slave,
+        [sys.argv[1], "--ui=ncurses"], stdin=slave, stdout=slave, stderr=slave,
         env={**os.environ, "TERM": "xterm", "LC_ALL": "C.UTF-8",
              "PREEN_LANG": "en", "XDG_DATA_HOME": str(root), "XDG_CACHE_HOME": str(cache)},
     ) as process:

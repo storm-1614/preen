@@ -7,21 +7,7 @@
 namespace preen::terminal {
 
 std::string_view source_label(DiskCategory category) {
-    switch (category) {
-    case DiskCategory::directory:
-        return tr("source.directory");
-    case DiskCategory::application_cache:
-        return tr("source.application_cache");
-    case DiskCategory::package_cache:
-        return tr("source.package_cache");
-    case DiskCategory::system_logs:
-        return tr("source.system_logs");
-    case DiskCategory::temporary_files:
-        return tr("source.temporary_files");
-    case DiskCategory::trash:
-        return tr("source.trash");
-    }
-    return {};
+    return ui::source_label(category);
 }
 
 std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> sources) {

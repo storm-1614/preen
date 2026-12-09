@@ -1,4 +1,5 @@
 #include "terminal_view.hpp"
+#include "pacman_groups.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -10,6 +11,9 @@
 
 namespace preen::terminal {
 namespace {
+
+using preen::ui::PackageGroup;
+using preen::ui::package_groups;
 
 class Handoff {
 public:
@@ -43,28 +47,6 @@ private:
     bool restore_int_ = false;
     bool restore_quit_ = false;
 };
-
-struct PackageGroup {
-    std::string name;
-    std::uint64_t estimated_bytes = 0;
-    std::vector<std::size_t> archives;
-};
-
-std::vector<PackageGroup> package_groups(const PacmanPlan& plan) {
-    std::map<std::string, PackageGroup> by_name;
-    for (std::size_t i = 0; i < plan.candidates.size(); ++i) {
-        const auto& candidate = plan.candidates[i];
-        auto& group = by_name[candidate.package];
-        group.estimated_bytes += candidate.estimated_bytes;
-        group.archives.push_back(i);
-    }
-    std::vector<PackageGroup> groups;
-    for (auto& [name, group] : by_name) {
-        group.name = name;
-        groups.push_back(std::move(group));
-    }
-    return groups;
-}
 
 enum class Page { packages, archives, confirmation, report };
 

@@ -1,0 +1,1801 @@
+#include "preen/cache_cleanup.hpp"
+#include "preen/disk_sources.hpp"
+#include "preen/i18n.hpp"
+#include "preen/pacman_cleanup.hpp"
+#include "preen/scan.hpp"
+#include "preen/trash.hpp"
+#include "cleanup_rows.hpp"
+#include "pacman_groups.hpp"
+#include "trash_filter.hpp"
+#include "tui_run.hpp"
+#include "ui_text.hpp"
+
+#include <ftxui/component/component.hpp>
+#include <ftxui/component/event.hpp>
+#include <ftxui/component/screen_interactive.hpp>
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/string.hpp>
+#include <ftxui/screen/terminal.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <future>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace preen::tui {
+namespace {
+
+namespace fs = std::filesystem;
+using ftxui::Element;
+using ftxui::Event;
+
+using preen::tr;
+using preen::trf;
+
+bool is_char(const Event& event, std::string_view character) {
+    return event.is_character() && event.character() == character;
+}
+
+struct ViewSize {
+    int width;
+    int height;
+};
+
+ViewSize view_size(const ftxui::ScreenInteractive& screen) {
+    // FTXUI renders once before copying the terminal size into Screen, so
+    // query the terminal directly and fall back to the screen dimensions.
+    const auto terminal = ftxui::Terminal::Size();
+    return {
+        terminal.dimx > 0 ? terminal.dimx : screen.dimx(),
+        terminal.dimy > 0 ? terminal.dimy : screen.dimy(),
+    };
+}
+
+std::string padded(std::string text, int width) {
+    std::ranges::replace(text, '\n', ' ');
+    std::ranges::replace(text, '\r', ' ');
+    if (width <= 0) {
+        return text;
+    }
+    const int cells = ftxui::string_width(text);
+    if (cells < width) {
+        text.append(static_cast<std::size_t>(width - cells), ' ');
+    }
+    return text;
+}
+
+Element header_bar(std::string title) {
+    auto left = ftxui::text(" " + std::move(title) + " ") | ftxui::bold |
+                ftxui::color(ftxui::Color::White) | ftxui::bgcolor(ftxui::Color::Blue);
+    auto badge = ftxui::text(" FTXUI ") | ftxui::bold |
+                 ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::Yellow);
+    return ftxui::hbox({left, ftxui::filler() | ftxui::bgcolor(ftxui::Color::Blue), badge});
+}
+
+Element footer_line(std::string text, ftxui::Color color = ftxui::Color::White) {
+    return ftxui::text(std::move(text)) | ftxui::color(color);
+}
+
+Element footer_hint(std::string text) {
+    return footer_line(std::move(text), ftxui::Color::White);
+}
+
+Element footer_notice(std::string text) {
+    return footer_line(std::move(text), ftxui::Color::RedLight);
+}
+
+Element action_bar(std::string text, int width) {
+    return ftxui::text(padded(std::move(text), width)) | ftxui::bold |
+           ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::Yellow);
+}
+
+Element list_row(std::string prefix, std::string size, std::string text, bool selected,
+                 ftxui::Color text_color = ftxui::Color::White,
+                 ftxui::Color prefix_color = ftxui::Color::GrayDark) {
+    std::vector<Element> cells;
+    if (!prefix.empty()) {
+        cells.push_back(ftxui::text(std::move(prefix)) |
+                        ftxui::color(selected ? ftxui::Color::White : prefix_color));
+    }
+    if (!size.empty()) {
+        cells.push_back(ftxui::text(std::move(size)) |
+                        ftxui::color(selected ? ftxui::Color::White : ftxui::Color::Cyan));
+        cells.push_back(ftxui::text("  "));
+    }
+    cells.push_back(ftxui::text(std::move(text)) |
+                    ftxui::color(selected ? ftxui::Color::White : text_color));
+    cells.push_back(ftxui::filler());
+    auto row = ftxui::hbox(std::move(cells));
+    if (selected) {
+        row = row | ftxui::bgcolor(ftxui::Color::BlueLight) | ftxui::bold;
+    }
+    return row;
+}
+
+Element text_row(std::string text, bool selected,
+                 ftxui::Color color = ftxui::Color::White) {
+    auto row = ftxui::hbox({ftxui::text(std::move(text)) |
+                                ftxui::color(selected ? ftxui::Color::White : color),
+                            ftxui::filler()});
+    if (selected) {
+        row = row | ftxui::bgcolor(ftxui::Color::BlueLight) | ftxui::bold;
+    }
+    return row;
+}
+
+Element blank_line() {
+    return ftxui::text(" ");
+}
+
+Element flex_rows(std::vector<Element> rows) {
+    if (rows.empty()) {
+        return ftxui::filler();
+    }
+    return ftxui::vbox(std::move(rows)) | ftxui::flex;
+}
+
+int page_capacity(int height, int reserved) {
+    return std::max(0, height - reserved);
+}
+
+class Screen;
+
+struct Transition {
+    enum class Kind { none, pop, push, quit } kind = Kind::none;
+    std::unique_ptr<Screen> next;
+    bool refresh_parent = false;
+
+    static Transition pop(bool refresh = false) {
+        Transition transition;
+        transition.kind = Kind::pop;
+        transition.refresh_parent = refresh;
+        return transition;
+    }
+    static Transition push(std::unique_ptr<Screen> next) {
+        Transition transition;
+        transition.kind = Kind::push;
+        transition.next = std::move(next);
+        return transition;
+    }
+    static Transition quit() {
+        Transition transition;
+        transition.kind = Kind::quit;
+        return transition;
+    }
+};
+
+class Screen {
+public:
+    virtual ~Screen() = default;
+    virtual Element Render() = 0;
+    virtual Transition OnEvent(const Event& event) = 0;
+    virtual void OnResume(bool refresh) { (void)refresh; }
+    virtual void OnPause() {}
+};
+
+class VimState {
+public:
+    enum class Kind { none, up, down, top, bottom, half_up, half_down, page_up, page_down };
+
+    struct Result {
+        bool handled = false;
+        Kind kind = Kind::none;
+        int count = 1;
+        bool explicit_count = false;
+    };
+
+    Result feed(const Event& event) {
+        if (event == Event::Escape) {
+            if (g_pending_ || has_count_) {
+                reset();
+                return {true, Kind::none, 1, false};
+            }
+            return {};
+        }
+        if (event.is_character()) {
+            const auto text = event.character();
+            if (text.size() == 1) {
+                const char character = text[0];
+                if (character >= '1' && character <= '9') {
+                    push_digit(character - '0');
+                    return {true, Kind::none, 1, false};
+                }
+                if (character == '0' && has_count_) {
+                    push_digit(0);
+                    return {true, Kind::none, 1, false};
+                }
+                if (character == '0') {
+                    reset();
+                    return {true, Kind::top, 1, false};
+                }
+                if (g_pending_) {
+                    g_pending_ = false;
+                    if (character == 'g') {
+                        return motion(Kind::top);
+                    }
+                    reset();
+                    return {true, Kind::none, 1, false};
+                }
+                if (character == 'g') {
+                    g_pending_ = true;
+                    return {true, Kind::none, 1, false};
+                }
+                if (character == 'j') {
+                    return motion(Kind::down);
+                }
+                if (character == 'k') {
+                    return motion(Kind::up);
+                }
+                if (character == 'G') {
+                    return motion(Kind::bottom);
+                }
+            }
+            reset();
+            return {};
+        }
+        if (event == Event::ArrowDown) {
+            return arrow(Kind::down);
+        }
+        if (event == Event::ArrowUp) {
+            return arrow(Kind::up);
+        }
+        if (event == Event::Home) {
+            return arrow(Kind::top);
+        }
+        if (event == Event::End) {
+            return arrow(Kind::bottom);
+        }
+        if (event == Event::PageUp) {
+            return arrow(Kind::page_up);
+        }
+        if (event == Event::PageDown) {
+            return arrow(Kind::page_down);
+        }
+        if (event == Event::CtrlD) {
+            return motion(Kind::half_down);
+        }
+        if (event == Event::CtrlU) {
+            return motion(Kind::half_up);
+        }
+        if (event == Event::CtrlF) {
+            return motion(Kind::page_down);
+        }
+        if (event == Event::CtrlB) {
+            return motion(Kind::page_up);
+        }
+        reset();
+        return {};
+    }
+
+    void reset() {
+        count_ = 0;
+        has_count_ = false;
+        g_pending_ = false;
+    }
+
+private:
+    void push_digit(int digit) {
+        count_ = std::min(9999, count_ * 10 + digit);
+        has_count_ = true;
+    }
+
+    Result motion(Kind kind) {
+        Result result{true, kind, has_count_ ? count_ : 1, has_count_};
+        reset();
+        return result;
+    }
+
+    Result arrow(Kind kind) {
+        reset();
+        return {true, kind, 1, false};
+    }
+
+    int count_ = 0;
+    bool has_count_ = false;
+    bool g_pending_ = false;
+};
+
+void apply_motion(std::size_t& cursor, int rows, int page, const VimState::Result& motion) {
+    if (rows <= 0) {
+        cursor = 0;
+        return;
+    }
+    const auto count = static_cast<long long>(std::max(1, motion.count));
+    long long target = static_cast<long long>(cursor);
+    switch (motion.kind) {
+    case VimState::Kind::none:
+        return;
+    case VimState::Kind::up:
+        target -= count;
+        break;
+    case VimState::Kind::down:
+        target += count;
+        break;
+    case VimState::Kind::top:
+        target = motion.explicit_count ? count - 1 : 0;
+        break;
+    case VimState::Kind::bottom:
+        target = motion.explicit_count ? count - 1 : rows - 1;
+        break;
+    case VimState::Kind::half_up:
+        target -= static_cast<long long>(std::max(1, page / 2)) * count;
+        break;
+    case VimState::Kind::half_down:
+        target += static_cast<long long>(std::max(1, page / 2)) * count;
+        break;
+    case VimState::Kind::page_up:
+        target -= static_cast<long long>(std::max(1, page)) * count;
+        break;
+    case VimState::Kind::page_down:
+        target += static_cast<long long>(std::max(1, page)) * count;
+        break;
+    }
+    cursor = static_cast<std::size_t>(std::clamp<long long>(target, 0, rows - 1));
+}
+
+class ScanJob {
+public:
+    explicit ScanJob(ftxui::ScreenInteractive& screen) : screen_(screen) {}
+    ~ScanJob() { cancel(); }
+
+    void start(fs::path root) {
+        cancel();
+        visited_.store(0, std::memory_order_relaxed);
+        last_post_.store(0, std::memory_order_relaxed);
+        std::promise<ScanResult> promise;
+        future_ = promise.get_future();
+        worker_ = std::jthread(
+            [this, root = std::move(root), promise = std::move(promise)](std::stop_token stop) mutable {
+                try {
+                    auto result = preen::scan_directory(root, {
+                        stop,
+                        [this](std::uint64_t count) {
+                            visited_.store(count, std::memory_order_relaxed);
+                            maybe_post();
+                        }
+                    });
+                    promise.set_value(std::move(result));
+                } catch (...) {
+                    promise.set_exception(std::current_exception());
+                }
+                screen_.PostEvent(Event::Custom);
+            });
+    }
+
+    [[nodiscard]] bool pending() const { return future_.valid(); }
+
+    [[nodiscard]] bool ready() const {
+        return future_.valid() &&
+               future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+    }
+
+    [[nodiscard]] ScanResult take() { return future_.get(); }
+
+    [[nodiscard]] std::uint64_t visited() const {
+        return visited_.load(std::memory_order_relaxed);
+    }
+
+    void request_stop() {
+        if (worker_.joinable()) {
+            worker_.request_stop();
+        }
+    }
+
+    void cancel() {
+        if (worker_.joinable()) {
+            worker_.request_stop();
+            worker_.join();
+        }
+    }
+
+private:
+    void maybe_post() {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        auto last = last_post_.load(std::memory_order_relaxed);
+        if (now - last < 50'000'000) {
+            return;
+        }
+        if (last_post_.compare_exchange_strong(last, now)) {
+            screen_.PostEvent(Event::Custom);
+        }
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    std::future<ScanResult> future_;
+    std::jthread worker_;
+    std::atomic<std::uint64_t> visited_{0};
+    std::atomic<long long> last_post_{0};
+};
+
+class FileDetailsScreen final : public Screen {
+public:
+    FileDetailsScreen(ftxui::ScreenInteractive& screen, fs::path path, fs::file_status status,
+                      std::uint64_t allocated)
+        : screen_(screen), path_(std::move(path)), status_(status), allocated_(allocated) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("file.title")));
+        if (height >= 6) {
+            lines.push_back(footer_line(trf("file.name", path_.filename().native()),
+                                        ftxui::Color::GrayLight));
+            lines.push_back(footer_line(trf("file.location", path_.parent_path().native()),
+                                        ftxui::Color::GrayLight));
+            const std::string_view type = fs::is_regular_file(status_) ? tr("file.regular") :
+                fs::is_symlink(status_) ? tr("file.symlink") : tr("file.other");
+            lines.push_back(footer_line(trf("file.usage", type, preen::format_bytes(allocated_)),
+                                        ftxui::Color::Cyan));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("vim.file.back")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Escape || event == Event::Backspace || is_char(event, "h") ||
+            is_char(event, "q")) {
+            return Transition::pop(false);
+        }
+        return {};
+    }
+
+private:
+    ftxui::ScreenInteractive& screen_;
+    fs::path path_;
+    fs::file_status status_;
+    std::uint64_t allocated_;
+};
+
+class CacheCleanupScreen final : public Screen {
+public:
+    CacheCleanupScreen(ftxui::ScreenInteractive& screen, fs::path cache_home, fs::path focus,
+                       bool select_focus)
+        : screen_(screen), cache_home_(std::move(cache_home)),
+          plan_(preview_user_cache(cache_home_)), selected_(plan_.candidates().size()) {
+        const auto& candidates = plan_.candidates();
+        if (!focus.empty()) {
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                const auto relative = candidates[i].relative_path.lexically_relative(focus);
+                if (!relative.empty() && *relative.begin() != "..") {
+                    folder_ = select_focus || relative == "." ? focus.parent_path() : focus;
+                    if (select_focus) {
+                        change_selection(i, true);
+                    }
+                }
+            }
+            if (folder_.empty()) {
+                folder_ = ".";
+            }
+        }
+        entries_ = preen::ui::rows_in(candidates, folder_);
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            if (entries_[i].name == focus.filename()) {
+                current_ = i;
+                break;
+            }
+        }
+    }
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        const int width = size.width;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (height < 7) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        auto display_root = cache_home_;
+        if (folder_ != "." && page_ == Page::preview) {
+            display_root /= folder_;
+        }
+        lines.push_back(header_bar(trf("cleanup.title", display_root.native())));
+        if (page_ == Page::report) {
+            const auto removed = std::count_if(report_->begin(), report_->end(), [](const auto& result) {
+                return result.state == CleanupState::removed;
+            });
+            lines.push_back(footer_line(trf("cleanup.result", removed, report_->size()),
+                                        ftxui::Color::GreenLight));
+        } else {
+            lines.push_back(footer_hint(trf("cleanup.selected", selected_count_,
+                                            plan_.candidates().size(),
+                                            preen::format_bytes(estimated_))));
+            lines.push_back(footer_line(trf("cleanup.read_errors", plan_.issues().size()),
+                                        plan_.issues().empty() ? ftxui::Color::GrayDark :
+                                                                 ftxui::Color::Yellow));
+        }
+
+        const auto capacity = page_capacity(height, page_ == Page::preview ? 5 : 4);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
+        const auto rows = row_count();
+        std::vector<Element> row_elements;
+        for (std::size_t i = first; i < rows && i - first < visible; ++i) {
+            if (page_ == Page::report) {
+                const auto& entry = (*report_)[i];
+                std::string line = std::string(preen::ui::cleanup_outcome_label(entry.state)) + "  " +
+                                   entry.relative_path.native();
+                if (entry.error) {
+                    line += "  (" + entry.error.message() + ")";
+                }
+                const auto color = entry.state == CleanupState::removed ? ftxui::Color::GreenLight :
+                                   entry.state == CleanupState::skipped ? ftxui::Color::YellowLight :
+                                                                          ftxui::Color::RedLight;
+                row_elements.push_back(text_row(std::move(line), i == current_, color));
+            } else if (page_ == Page::issues) {
+                std::string line = plan_.issues()[i].path.native() + "  (" +
+                                   plan_.issues()[i].error.message() + ")";
+                row_elements.push_back(text_row(std::move(line), i == current_,
+                                                ftxui::Color::RedLight));
+            } else if (page_ == Page::confirm) {
+                const auto& entry = plan_.candidates()[confirmed_[i]];
+                std::string name = entry.relative_path.native() + "  [" + entry.rule_label + "]";
+                row_elements.push_back(list_row("", preen::ui::size_column(entry.estimated_bytes),
+                                                std::move(name), i == current_,
+                                                ftxui::Color::White));
+            } else {
+                const auto& entry = entries_[i];
+                const auto count = static_cast<std::size_t>(
+                    std::ranges::count_if(entry.members, [this](auto index) { return selected_[index]; }));
+                const std::string marker = count == entry.members.size() ? "[x] " :
+                                           count == 0 ? "[ ] " : "[-] ";
+                const auto marker_color = count == entry.members.size() ? ftxui::Color::Green :
+                                          count == 0 ? ftxui::Color::GrayDark :
+                                                       ftxui::Color::Yellow;
+                std::string name = entry.name.native();
+                if (entry.folder) {
+                    name += "/  (" + trf("common.item_count", entry.members.size()) + ")";
+                } else if (entry.directory) {
+                    name += "/";
+                }
+                const auto text_color = entry.folder || entry.directory ? ftxui::Color::Yellow :
+                                                                          ftxui::Color::White;
+                row_elements.push_back(list_row(marker, preen::ui::size_column(entry.bytes),
+                                                std::move(name), i == current_, text_color,
+                                                marker_color));
+            }
+        }
+
+        lines.push_back(flex_rows(std::move(row_elements)));
+        if (page_ == Page::confirm) {
+            lines.push_back(action_bar(tr("cleanup.confirm"), width));
+        } else if (page_ == Page::preview) {
+            lines.push_back(footer_line(tr("vim.cleanup.keys")));
+            lines.push_back(footer_line(tr("vim.cleanup.confirm_keys")));
+        } else if (page_ == Page::issues) {
+            lines.push_back(footer_line(tr("vim.cleanup.issue_keys")));
+        } else {
+            lines.push_back(footer_line(tr("vim.common.move_back")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(current_, static_cast<int>(row_count()),
+                             page_capacity(height, page_ == Page::preview ? 5 : 4), motion);
+            }
+            return {};
+        }
+        if (is_char(event, "q")) {
+            return Transition::pop(report_.has_value());
+        }
+        if (event == Event::Escape) {
+            if (page_ == Page::confirm) {
+                current_ = preview_cursor_;
+                page_ = Page::preview;
+                return {};
+            }
+            return Transition::pop(report_.has_value());
+        }
+        if (page_ == Page::confirm) {
+            if (is_char(event, "y") && height >= 7) {
+                report_ = clean_user_cache(plan_, confirmed_);
+                current_ = 0;
+                page_ = Page::report;
+            }
+            return {};
+        }
+        if (is_char(event, "e") && page_ != Page::report) {
+            if (page_ == Page::preview) {
+                preview_cursor_ = current_;
+                page_ = Page::issues;
+                current_ = 0;
+            } else {
+                current_ = preview_cursor_;
+                page_ = Page::preview;
+            }
+            return {};
+        }
+        if (page_ != Page::preview) {
+            return {};
+        }
+        if (is_char(event, " ") && !entries_.empty()) {
+            const auto& members = entries_[current_].members;
+            const bool mark = !std::ranges::all_of(members, [this](auto index) { return selected_[index]; });
+            for (const auto index : members) {
+                change_selection(index, mark);
+            }
+        } else if (is_char(event, "a")) {
+            const bool mark = !std::ranges::all_of(entries_, [this](const auto& entry) {
+                return std::ranges::all_of(entry.members, [this](auto index) { return selected_[index]; });
+            });
+            for (const auto& entry : entries_) {
+                for (const auto index : entry.members) {
+                    change_selection(index, mark);
+                }
+            }
+        } else if ((is_char(event, "l") || event == Event::Return) && !entries_.empty() &&
+                   entries_[current_].folder) {
+            folder_ = (folder_ / entries_[current_].name).lexically_normal();
+            entries_ = preen::ui::rows_in(plan_.candidates(), folder_);
+            current_ = 0;
+        } else if (is_char(event, "h") && folder_ != ".") {
+            folder_ = folder_.parent_path();
+            if (folder_.empty()) {
+                folder_ = ".";
+            }
+            entries_ = preen::ui::rows_in(plan_.candidates(), folder_);
+            current_ = 0;
+        } else if (is_char(event, "d") && selected_count_ != 0 && height >= 7) {
+            confirmed_.clear();
+            for (std::size_t index = 0; index < selected_.size(); ++index) {
+                if (selected_[index]) {
+                    confirmed_.push_back(index);
+                }
+            }
+            preview_cursor_ = current_;
+            current_ = 0;
+            page_ = Page::confirm;
+        }
+        return {};
+    }
+
+private:
+    enum class Page { preview, issues, confirm, report };
+
+    [[nodiscard]] std::size_t row_count() const {
+        switch (page_) {
+        case Page::preview:
+            return entries_.size();
+        case Page::issues:
+            return plan_.issues().size();
+        case Page::confirm:
+            return confirmed_.size();
+        case Page::report:
+            return report_ ? report_->size() : 0;
+        }
+        return 0;
+    }
+
+    void change_selection(std::size_t index, bool marked) {
+        if (marked == selected_[index]) {
+            return;
+        }
+        selected_[index] = marked;
+        if (marked) {
+            ++selected_count_;
+            estimated_ += plan_.candidates()[index].estimated_bytes;
+        } else {
+            --selected_count_;
+            estimated_ -= plan_.candidates()[index].estimated_bytes;
+        }
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    fs::path cache_home_;
+    FileCleanupPlan plan_;
+    std::vector<bool> selected_;
+    std::size_t selected_count_ = 0;
+    std::uint64_t estimated_ = 0;
+    std::optional<CleanupReport> report_;
+    std::size_t current_ = 0;
+    std::size_t preview_cursor_ = 0;
+    fs::path folder_ = ".";
+    std::vector<std::size_t> confirmed_;
+    std::vector<preen::ui::CandidateRow> entries_;
+    Page page_ = Page::preview;
+    VimState vim_;
+};
+
+class PacmanCleanupScreen final : public Screen {
+public:
+    explicit PacmanCleanupScreen(ftxui::ScreenInteractive& screen)
+        : screen_(screen), keep_(configured_pacman_keep()),
+          catalog_(preview_pacman(PacmanPolicy{keep_, {}}, runner_)),
+          groups_(preen::ui::package_groups(catalog_)) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        const int width = size.width;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (height < 7) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(trf("pacman.title", keep_)));
+        if (page_ == Page::report) {
+            lines.push_back(footer_line(trf("pacman.result", report_->missing_after,
+                                            confirmed_.candidates.size()),
+                                        ftxui::Color::GreenLight));
+            lines.push_back(footer_line(report_->error.empty() ? tr("pacman.exited") : report_->error,
+                                        report_->error.empty() ? ftxui::Color::GrayLight :
+                                                                 ftxui::Color::RedLight));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("common.back")));
+            return ftxui::vbox(std::move(lines));
+        }
+        if (!catalog_.error.empty()) {
+            lines.push_back(footer_notice(catalog_.error));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("common.back")));
+            return ftxui::vbox(std::move(lines));
+        }
+
+        const auto rows = row_count();
+        std::uint64_t estimate = 0;
+        if (page_ == Page::confirmation) {
+            for (const auto& candidate : confirmed_.candidates) {
+                estimate += candidate.estimated_bytes;
+            }
+            lines.push_back(footer_hint(trf("pacman.confirm_summary",
+                                            confirmed_.policy.packages.size(), rows,
+                                            preen::format_bytes(estimate))));
+            lines.push_back(notice_.empty() ?
+                            footer_hint(keep_ == 0 ? tr("pacman.keep_zero") : tr("pacman.recompute")) :
+                            footer_notice(notice_));
+        } else if (page_ == Page::archives) {
+            const std::string group_name = groups_.empty() ? std::string{} :
+                                                                 groups_[focused_group_].name;
+            lines.push_back(footer_hint(trf("pacman.archives", group_name, rows)));
+            lines.push_back(footer_line(tr("pacman.package_policy"), ftxui::Color::Cyan));
+        } else {
+            for (const auto& group : groups_) {
+                if (selected_.contains(group.name)) {
+                    estimate += group.estimated_bytes;
+                }
+            }
+            lines.push_back(footer_hint(trf("pacman.selection", selected_.size(), groups_.size(),
+                                            preen::format_bytes(estimate))));
+            lines.push_back(notice_.empty() ?
+                            footer_hint(groups_.empty() ? tr("pacman.empty") : tr("pacman.scope")) :
+                            footer_notice(notice_));
+        }
+
+        const auto capacity = page_capacity(height, page_ == Page::packages ? 5 : 4);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
+        std::vector<Element> row_elements;
+        for (std::size_t i = first; i < rows && i - first < visible; ++i) {
+            if (page_ == Page::packages) {
+                const auto& group = groups_[i];
+                const bool marked = selected_.contains(group.name);
+                std::string name = group.name + "  (" +
+                                   trf("common.item_count", group.archives.size()) + ")";
+                row_elements.push_back(list_row(marked ? "[x] " : "[ ] ",
+                                                preen::ui::size_column(group.estimated_bytes),
+                                                std::move(name), i == current_,
+                                                ftxui::Color::YellowLight,
+                                                marked ? ftxui::Color::Green :
+                                                         ftxui::Color::GrayDark));
+            } else {
+                const auto& candidate = page_ == Page::archives ?
+                    catalog_.candidates[groups_[focused_group_].archives[i]] : confirmed_.candidates[i];
+                row_elements.push_back(list_row("", preen::ui::size_column(candidate.estimated_bytes),
+                                                candidate.path.native(), i == current_,
+                                                ftxui::Color::White));
+            }
+        }
+
+        lines.push_back(flex_rows(std::move(row_elements)));
+        if (page_ == Page::confirmation) {
+            if (confirmed_.candidates.empty()) {
+                lines.push_back(footer_line(tr("pacman.no_candidates"), ftxui::Color::Yellow));
+            } else {
+                lines.push_back(action_bar(tr("pacman.confirm"), width));
+            }
+        } else if (page_ == Page::archives) {
+            lines.push_back(footer_line(tr("vim.pacman.archive_keys")));
+        } else {
+            lines.push_back(footer_line(tr("vim.pacman.keys")));
+            lines.push_back(footer_line(tr("vim.pacman.confirm_keys")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (is_char(event, "q")) {
+            return Transition::pop(executed_);
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                const int reserved = page_ == Page::packages ? 5 : 4;
+                apply_motion(current_, static_cast<int>(row_count()),
+                             page_capacity(height, reserved), motion);
+            }
+            return {};
+        }
+        if (event == Event::Escape || is_char(event, "h")) {
+            if (page_ == Page::confirmation || page_ == Page::archives) {
+                page_ = Page::packages;
+                current_ = focused_group_;
+                notice_.clear();
+            } else if (event == Event::Escape) {
+                return Transition::pop(executed_);
+            }
+            return {};
+        }
+        if (page_ == Page::confirmation) {
+            if (is_char(event, "y") && height >= 7 && !confirmed_.candidates.empty()) {
+                auto result = clean_pacman(confirmed_, terminal_runner());
+                if (result.state == PacmanCleanupState::changed) {
+                    confirmed_ = std::move(result.refreshed);
+                    current_ = 0;
+                    notice_ = tr("pacman.changed");
+                } else {
+                    report_ = std::move(result);
+                    page_ = Page::report;
+                    current_ = 0;
+                }
+            }
+            return {};
+        }
+        if (page_ != Page::packages || !catalog_.error.empty()) {
+            return {};
+        }
+        if (is_char(event, " ") && !groups_.empty()) {
+            const auto& name = groups_[current_].name;
+            if (!selected_.erase(name)) {
+                selected_.insert(name);
+            }
+        } else if (is_char(event, "a")) {
+            const bool all = selected_.size() == groups_.size();
+            selected_.clear();
+            if (!all) {
+                for (const auto& group : groups_) {
+                    selected_.insert(group.name);
+                }
+            }
+        } else if ((is_char(event, "l") || event == Event::Return) && !groups_.empty()) {
+            focused_group_ = current_;
+            current_ = 0;
+            page_ = Page::archives;
+        } else if (is_char(event, "[") && keep_ > 0) {
+            --keep_;
+            refresh_catalog();
+        } else if (is_char(event, "]") && keep_ < std::numeric_limits<unsigned>::max()) {
+            ++keep_;
+            refresh_catalog();
+        } else if (is_char(event, "d") && height >= 7) {
+            if (selected_.empty()) {
+                notice_ = tr("pacman.select_first");
+                return {};
+            }
+            PacmanPolicy policy{keep_, {selected_.begin(), selected_.end()}};
+            auto preview = preview_pacman(std::move(policy), runner_);
+            if (!preview.error.empty()) {
+                notice_ = std::move(preview.error);
+            } else {
+                confirmed_ = std::move(preview);
+                focused_group_ = current_;
+                current_ = 0;
+                page_ = Page::confirmation;
+                notice_.clear();
+            }
+        }
+        return {};
+    }
+
+private:
+    enum class Page { packages, archives, confirmation, report };
+
+    [[nodiscard]] std::size_t row_count() const {
+        switch (page_) {
+        case Page::packages:
+            return groups_.size();
+        case Page::archives:
+            return groups_.empty() ? 0 : groups_[focused_group_].archives.size();
+        case Page::confirmation:
+            return confirmed_.candidates.size();
+        case Page::report:
+            return 0;
+        }
+        return 0;
+    }
+
+    void refresh_catalog() {
+        catalog_ = preview_pacman(PacmanPolicy{keep_, {}}, runner_);
+        groups_ = preen::ui::package_groups(catalog_);
+        std::erase_if(selected_, [this](const auto& name) {
+            return std::ranges::none_of(groups_, [&](const auto& group) { return group.name == name; });
+        });
+        current_ = 0;
+        notice_.clear();
+    }
+
+    CommandOutput run_command(std::span<const std::string> arguments, bool interactive) {
+        if (!interactive) {
+            return runner_(arguments, false);
+        }
+        executed_ = true;
+        CommandOutput result{};
+        auto restored = screen_.WithRestoredIO([&] {
+            std::fputs(tr("pacman.running").c_str(), stderr);
+            std::fputc('\n', stderr);
+            std::fflush(stderr);
+            result = runner_(arguments, true);
+            if (result.status != 0) {
+                std::fputs(tr("pacman.return_after_failure").c_str(), stderr);
+                std::fputc('\n', stderr);
+                std::fflush(stderr);
+                int key;
+                do {
+                    key = std::getchar();
+                } while (key != '\n' && key != EOF);
+            }
+        });
+        restored();
+        return result;
+    }
+
+    [[nodiscard]] PacmanRunner terminal_runner() {
+        return [this](std::span<const std::string> arguments, bool interactive) {
+            return run_command(arguments, interactive);
+        };
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    PacmanRunner runner_ = run_pacman_command;
+    unsigned keep_;
+    PacmanPlan catalog_;
+    std::vector<preen::ui::PackageGroup> groups_;
+    std::set<std::string> selected_;
+    PacmanPlan confirmed_;
+    std::size_t current_ = 0;
+    std::size_t focused_group_ = 0;
+    bool executed_ = false;
+    std::string notice_;
+    std::optional<PacmanCleanupReport> report_;
+    Page page_ = Page::packages;
+    VimState vim_;
+};
+
+class TrashScreen final : public Screen {
+public:
+    TrashScreen(ftxui::ScreenInteractive& screen, fs::path root)
+        : screen_(screen), root_(std::move(root)), plan_(preview_trash(root_)),
+          visible_(preen::ui::filtered(plan_, {})) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        const int width = size.width;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (prompt_active_) {
+            return ftxui::vbox({
+                header_bar(tr("trash.title")),
+                footer_hint(tr(prompt_kind_ == PromptKind::search ? "trash.search_prompt" :
+                                                                   "trash.age_prompt")),
+                ftxui::text(prompt_text_ + "▏") | ftxui::bold | ftxui::color(ftxui::Color::White),
+                ftxui::filler(),
+                footer_line(tr("vim.prompt.keys")),
+            });
+        }
+        if (height < 8 || width < 20) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("trash.title")));
+        if (page_ == Page::details) {
+            const auto& item = plan_.items()[detail_];
+            lines.push_back(footer_line(trf("file.name", item.name.native()),
+                                        ftxui::Color::GrayLight));
+            lines.push_back(footer_line(trf("trash.original", item.original.native()),
+                                        ftxui::Color::GrayLight));
+            lines.push_back(footer_line(trf("trash.deleted_at", item.deletion_date.empty()
+                                                ? tr("trash.unknown_date") : item.deletion_date),
+                                        ftxui::Color::Cyan));
+            lines.push_back(footer_line(trf("trash.allocated",
+                                            preen::format_bytes(item.allocated_bytes)),
+                                        ftxui::Color::Cyan));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("common.back_h")));
+            return ftxui::vbox(std::move(lines));
+        }
+
+        if (page_ == Page::list) {
+            lines.push_back(footer_hint(trf("trash.summary", visible_.size(), selected_.size(),
+                                            plan_.issues().size())));
+            lines.push_back(!notice_.empty() ? footer_notice(notice_) :
+                            footer_hint(query_.empty() ? tr("trash.order") :
+                                                        trf("trash.filtered", query_)));
+        } else if (page_ == Page::confirm) {
+            std::uint64_t total = 0;
+            for (const auto index : pending_) {
+                total += plan_.items()[index].allocated_bytes;
+            }
+            lines.push_back(footer_hint(action_ == TrashAction::erase
+                                        ? trf("trash.erase_summary", pending_.size(),
+                                              preen::format_bytes(total))
+                                        : trf("trash.restore_summary", pending_.size())));
+            if (age_) {
+                lines.push_back(footer_line(trf("trash.age_scope", *age_), ftxui::Color::Cyan));
+            } else {
+                lines.push_back(blank_line());
+            }
+        } else if (page_ == Page::issues) {
+            lines.push_back(footer_hint(tr("trash.issues")));
+            lines.push_back(blank_line());
+        } else {
+            lines.push_back(footer_hint(tr("trash.results")));
+            lines.push_back(blank_line());
+        }
+
+        const auto capacity = page_capacity(height, 5);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && cursor_ >= visible ? cursor_ + 1 - visible : 0;
+        const auto rows = row_count();
+        std::vector<Element> row_elements;
+        for (std::size_t row = first; row < rows && row - first < visible; ++row) {
+            if (page_ == Page::list || page_ == Page::confirm) {
+                const auto index = page_ == Page::list ? visible_[row] : pending_[row];
+                const auto& item = plan_.items()[index];
+                const bool marked = page_ == Page::list && selected_.contains(index);
+                std::string text = (item.deletion_date.empty() ? tr("trash.unknown_date") :
+                                                                 item.deletion_date) +
+                                   "  " + item.original.native();
+                row_elements.push_back(list_row(page_ == Page::list ? (marked ? "[x] " : "[ ] ") : "",
+                                                preen::ui::size_column(item.allocated_bytes),
+                                                std::move(text), row == cursor_,
+                                                ftxui::Color::White,
+                                                marked ? ftxui::Color::Green :
+                                                         ftxui::Color::GrayDark));
+            } else if (page_ == Page::issues) {
+                const auto& issue = plan_.issues()[row];
+                std::string line = issue.path.native() + "  (" + issue.error.message() + ")";
+                row_elements.push_back(text_row(std::move(line), row == cursor_,
+                                                ftxui::Color::RedLight));
+            } else {
+                const auto& result = report_[row];
+                std::string line = (result.error ? (result.changed ? tr("trash.partial") :
+                                                                   tr("cleanup.failed"))
+                                                 : action_ == TrashAction::erase ? tr("cleanup.removed") :
+                                                                                   tr("trash.restored")) +
+                                   "  " + result.name.native();
+                if (result.error) {
+                    line += "  (" + result.error.message() + ")";
+                }
+                if (!result.retained_path.empty()) {
+                    line += "  " + trf("trash.retained", result.retained_path.native());
+                }
+                const auto color = result.error ?
+                    (result.changed ? ftxui::Color::YellowLight : ftxui::Color::RedLight) :
+                    ftxui::Color::GreenLight;
+                row_elements.push_back(text_row(std::move(line), row == cursor_, color));
+            }
+        }
+
+        lines.push_back(flex_rows(std::move(row_elements)));
+        if (page_ == Page::list) {
+            lines.push_back(footer_line(tr("vim.trash.list_keys")));
+            lines.push_back(footer_line(tr("vim.trash.action_keys")));
+        } else if (page_ == Page::confirm) {
+            lines.push_back(action_bar(action_ == TrashAction::erase ? tr("trash.confirm_erase") :
+                                                                       tr("trash.confirm_restore"),
+                                       width));
+        } else {
+            lines.push_back(footer_line(tr("common.back_h")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        const int width = size.width;
+        if (prompt_active_) {
+            if (event == Event::Escape) {
+                prompt_active_ = false;
+                prompt_text_.clear();
+            } else if (event == Event::Return) {
+                submit_prompt();
+            } else if (event == Event::Backspace) {
+                erase_last_utf8(prompt_text_);
+            } else if (event.is_character() && prompt_text_.size() < 240) {
+                prompt_text_ += event.character();
+            }
+            return {};
+        }
+        if (is_char(event, "q") || ((is_char(event, "h") || event == Event::Escape) &&
+                                    page_ == Page::list)) {
+            return Transition::pop(true);
+        }
+        if (is_char(event, "h") || event == Event::Escape) {
+            if (page_ != Page::list) {
+                if (page_ == Page::report) {
+                    plan_ = preview_trash(root_);
+                    visible_ = preen::ui::filtered(plan_, query_);
+                    selected_.clear();
+                }
+                page_ = Page::list;
+                cursor_ = 0;
+                notice_.clear();
+                age_.reset();
+            }
+            return {};
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(cursor_, static_cast<int>(row_count()), page_capacity(height, 5), motion);
+            }
+            return {};
+        }
+        if (page_ == Page::confirm) {
+            if (is_char(event, "y") && height >= 8 && width >= 20) {
+                report_ = apply_trash(plan_, action_, pending_);
+                page_ = Page::report;
+                cursor_ = 0;
+            }
+            return {};
+        }
+        if (page_ != Page::list || height < 8 || width < 20) {
+            return {};
+        }
+        if (is_char(event, "/") || is_char(event, "D")) {
+            vim_.reset();
+            prompt_active_ = true;
+            prompt_kind_ = is_char(event, "/") ? PromptKind::search : PromptKind::age;
+            prompt_text_.clear();
+        } else if (is_char(event, "e")) {
+            page_ = Page::issues;
+            cursor_ = 0;
+        } else if (is_char(event, "E")) {
+            age_.reset();
+            open_confirmation(preen::ui::filtered(plan_, {}), TrashAction::erase);
+        } else if (is_char(event, "r") || is_char(event, "d")) {
+            age_.reset();
+            open_confirmation({selected_.begin(), selected_.end()},
+                              is_char(event, "r") ? TrashAction::restore : TrashAction::erase);
+        } else if (is_char(event, "a")) {
+            const auto all = std::ranges::all_of(visible_, [this](auto index) {
+                return selected_.contains(index);
+            });
+            selected_.clear();
+            if (!all) {
+                selected_.insert(visible_.begin(), visible_.end());
+            }
+        } else if (is_char(event, " ") && !visible_.empty()) {
+            const auto index = visible_[cursor_];
+            if (!selected_.erase(index)) {
+                selected_.insert(index);
+            }
+        } else if ((event == Event::Return || is_char(event, "l")) && !visible_.empty()) {
+            detail_ = visible_[cursor_];
+            page_ = Page::details;
+        }
+        return {};
+    }
+
+private:
+    enum class Page { list, details, issues, confirm, report };
+    enum class PromptKind { search, age };
+
+    [[nodiscard]] std::size_t row_count() const {
+        switch (page_) {
+        case Page::list:
+            return visible_.size();
+        case Page::confirm:
+            return pending_.size();
+        case Page::issues:
+            return plan_.issues().size();
+        case Page::report:
+            return report_.size();
+        case Page::details:
+            return 0;
+        }
+        return 0;
+    }
+
+    void open_confirmation(std::vector<std::size_t> selection, TrashAction operation) {
+        if (selection.empty()) {
+            notice_ = tr("trash.no_selection");
+            return;
+        }
+        pending_ = std::move(selection);
+        action_ = operation;
+        page_ = Page::confirm;
+        cursor_ = 0;
+    }
+
+    void submit_prompt() {
+        const auto kind = prompt_kind_;
+        const auto value = prompt_text_;
+        prompt_active_ = false;
+        prompt_text_.clear();
+        if (kind == PromptKind::search) {
+            query_ = value;
+            visible_ = preen::ui::filtered(plan_, query_);
+            selected_.clear();
+            cursor_ = 0;
+            notice_.clear();
+            return;
+        }
+        unsigned days = 0;
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), days);
+        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+            notice_ = tr("trash.invalid_days");
+            return;
+        }
+        age_ = days;
+        open_confirmation(trash_older_than(plan_, days), TrashAction::erase);
+    }
+
+    static void erase_last_utf8(std::string& text) {
+        if (text.empty()) {
+            return;
+        }
+        std::size_t position = text.size() - 1;
+        while (position > 0 && (static_cast<unsigned char>(text[position]) & 0xC0) == 0x80) {
+            --position;
+        }
+        text.erase(position);
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    fs::path root_;
+    TrashPlan plan_;
+    std::vector<std::size_t> visible_;
+    std::set<std::size_t> selected_;
+    std::vector<std::size_t> pending_;
+    std::vector<TrashOutcome> report_;
+    std::string query_;
+    std::string notice_;
+    Page page_ = Page::list;
+    TrashAction action_ = TrashAction::erase;
+    std::optional<unsigned> age_;
+    std::size_t cursor_ = 0;
+    std::size_t detail_ = 0;
+    VimState vim_;
+    bool prompt_active_ = false;
+    PromptKind prompt_kind_ = PromptKind::search;
+    std::string prompt_text_;
+};
+
+class BrowseScreen final : public Screen {
+public:
+    BrowseScreen(ftxui::ScreenInteractive& screen, const std::vector<DiskSource>& sources,
+                 std::size_t source, bool can_return_to_overview)
+        : screen_(screen), sources_(sources), source_(source),
+          can_return_to_overview_(can_return_to_overview), job_(screen) {
+        root_ = sources_[source_].root;
+    }
+
+    void OnResume(bool refresh) override {
+        if (refresh || !started_) {
+            started_ = true;
+            start_scan(root_);
+        }
+    }
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (height < 7) {
+            return ftxui::vbox({footer_notice(tr("common.window_quit"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(std::string(preen::ui::source_label(sources_[source_].category)) +
+                                   "  " + root_.native()));
+        if (job_.pending()) {
+            lines.push_back(footer_hint(trf("scan.visited", job_.visited())));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("vim.scan.cancel_keys")));
+            return ftxui::vbox(std::move(lines));
+        }
+
+        const std::string_view status = result_.cancelled ? std::string_view(tr("scan.partial")) :
+                                                            std::string_view{};
+        lines.push_back(footer_hint(trf("scan.summary", status,
+                                        preen::format_bytes(result_.allocated_bytes),
+                                        result_.issues.size())));
+        lines.push_back(footer_line(issues_visible_ ? tr("scan.errors") : tr("scan.columns"),
+                                    issues_visible_ ? ftxui::Color::RedLight :
+                                                      ftxui::Color::Cyan));
+
+        const auto capacity = page_capacity(height, 5);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && selection_ >= visible ? selection_ + 1 - visible : 0;
+        const auto rows = row_count();
+        std::vector<Element> row_elements;
+        for (std::size_t index = first; index < rows && index - first < visible; ++index) {
+            if (issues_visible_) {
+                const auto& issue = result_.issues[index];
+                std::string line = issue.path.native() + "  (" + issue.error.message() + ")";
+                row_elements.push_back(text_row(std::move(line), index == selection_,
+                                                ftxui::Color::RedLight));
+            } else {
+                const auto& entry = result_.entries[index];
+                const bool cleanable = !cleanup_path(entry.name).empty();
+                std::error_code error;
+                const bool directory = fs::is_directory(root_ / entry.name, error);
+                row_elements.push_back(list_row(cleanable ? "[ ] " : "    ",
+                                                preen::ui::size_column(entry.allocated_bytes),
+                                                entry.name.native(), index == selection_,
+                                                directory ? ftxui::Color::Yellow :
+                                                            ftxui::Color::White,
+                                                cleanable ? ftxui::Color::Green :
+                                                            ftxui::Color::GrayDark));
+            }
+        }
+
+        std::string hint;
+        if (sources_[source_].category == DiskCategory::application_cache) {
+            hint = tr("scan.cache_hint");
+        } else if (sources_[source_].category == DiskCategory::trash) {
+            hint = tr("trash.open_hint");
+        } else if (sources_[source_].category == DiskCategory::package_cache) {
+            hint = tr("scan.pacman_hint");
+        }
+        lines.push_back(flex_rows(std::move(row_elements)));
+        lines.push_back(!notice_.empty() ? footer_notice(notice_) :
+                        footer_hint(hint.empty() ? std::string(" ") : hint));
+        lines.push_back(footer_line(tr("vim.scan.keys")));
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            if (job_.ready()) {
+                finish_scan();
+            }
+            return {};
+        }
+        if (is_char(event, "q")) {
+            return Transition::quit();
+        }
+        if (job_.pending()) {
+            if (event == Event::Escape) {
+                job_.request_stop();
+            }
+            return {};
+        }
+
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(selection_, static_cast<int>(row_count()),
+                             page_capacity(view_size(screen_).height, 5), motion);
+            }
+            return {};
+        }
+        if (event == Event::Tab) {
+            if (!sources_.empty()) {
+                source_ = (source_ + 1) % sources_.size();
+                parents_.clear();
+                start_scan(sources_[source_].root);
+            }
+        } else if (is_char(event, "c")) {
+            return open_cleanup(false);
+        } else if (is_char(event, " ")) {
+            return open_cleanup(true);
+        } else if (is_char(event, "r")) {
+            start_scan(root_);
+        } else if (is_char(event, "e")) {
+            issues_visible_ = !issues_visible_;
+            selection_ = 0;
+            notice_.clear();
+        } else if (event == Event::Return || is_char(event, "l")) {
+            return open_selected();
+        } else if (event == Event::Backspace || is_char(event, "h")) {
+            if (!parents_.empty()) {
+                auto parent = std::move(parents_.back());
+                parents_.pop_back();
+                start_scan(std::move(parent));
+            } else if (can_return_to_overview_) {
+                return Transition::pop(false);
+            }
+        }
+        return {};
+    }
+
+private:
+    [[nodiscard]] std::size_t row_count() const {
+        return issues_visible_ ? result_.issues.size() : result_.entries.size();
+    }
+
+    void start_scan(fs::path root) {
+        root_ = std::move(root);
+        result_ = {};
+        selection_ = 0;
+        issues_visible_ = false;
+        notice_.clear();
+        job_.start(root_);
+    }
+
+    void finish_scan() {
+        try {
+            result_ = job_.take();
+        } catch (const std::exception& error) {
+            result_ = {};
+            notice_ = error.what();
+            return;
+        }
+        std::stable_sort(result_.entries.begin(), result_.entries.end(),
+                         [](const auto& left, const auto& right) {
+                             return left.allocated_bytes > right.allocated_bytes;
+                         });
+    }
+
+    [[nodiscard]] fs::path cleanup_path(const fs::path& entry) const {
+        if (sources_[source_].category != DiskCategory::application_cache) {
+            return {};
+        }
+        const auto relative = (root_ / entry).lexically_relative(sources_[source_].root);
+        return preen::user_cache_path_supported(relative) ? relative : fs::path{};
+    }
+
+    Transition open_cleanup(bool select_entry) {
+        const auto& source = sources_[source_];
+        if (source.category == DiskCategory::application_cache) {
+            fs::path focus;
+            if (!issues_visible_ && !result_.entries.empty()) {
+                focus = cleanup_path(result_.entries[selection_].name);
+            }
+            if (focus.empty() && select_entry) {
+                notice_ = tr("scan.select_checkbox");
+                return {};
+            }
+            if (focus.empty()) {
+                focus = cleanup_path({});
+            }
+            return Transition::push(std::make_unique<CacheCleanupScreen>(
+                screen_, source.root, focus, select_entry));
+        }
+        if (source.category == DiskCategory::trash && !select_entry) {
+            return Transition::push(std::make_unique<TrashScreen>(screen_, source.root));
+        }
+        if (source.category == DiskCategory::package_cache && !select_entry) {
+            return Transition::push(std::make_unique<PacmanCleanupScreen>(screen_));
+        }
+        return {};
+    }
+
+    Transition open_selected() {
+        if (issues_visible_ || result_.entries.empty()) {
+            return {};
+        }
+        auto child = root_ / result_.entries[selection_].name;
+        std::error_code error;
+        const auto status = fs::symlink_status(child, error);
+        if (error) {
+            notice_ = tr("scan.open_failed");
+        } else if (!fs::is_directory(status)) {
+            return Transition::push(std::make_unique<FileDetailsScreen>(
+                screen_, child, status, result_.entries[selection_].allocated_bytes));
+        } else {
+            parents_.push_back(root_);
+            start_scan(std::move(child));
+        }
+        return {};
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    const std::vector<DiskSource>& sources_;
+    std::size_t source_;
+    bool can_return_to_overview_;
+    bool started_ = false;
+    fs::path root_;
+    std::vector<fs::path> parents_;
+    ScanResult result_;
+    std::size_t selection_ = 0;
+    bool issues_visible_ = false;
+    std::string notice_;
+    ScanJob job_;
+    VimState vim_;
+};
+
+class OverviewScreen final : public Screen {
+public:
+    OverviewScreen(ftxui::ScreenInteractive& screen, const std::vector<DiskSource>& sources)
+        : screen_(screen), sources_(sources), usage_(sources.size()) {}
+
+    ~OverviewScreen() override { stop_scan(true); }
+
+    void OnResume(bool) override {
+        current_ = 0;
+        start_scan();
+    }
+
+    void OnPause() override { stop_scan(true); }
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("overview.title")));
+        if (height >= 6) {
+            lines.push_back(footer_line(tr("overview.columns"), ftxui::Color::Cyan));
+            const auto capacity = page_capacity(height, 4);
+            const auto visible = static_cast<std::size_t>(capacity);
+            const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
+            std::vector<Element> row_elements;
+            {
+                const std::lock_guard lock(mutex_);
+                for (std::size_t i = first; i < sources_.size() && i - first < visible; ++i) {
+                    std::string marker;
+                    std::string size_text;
+                    std::string text;
+                    auto marker_color = ftxui::Color::GrayDark;
+                    if (!usage_[i]) {
+                        if (stopping_) {
+                            marker = "✗ ";
+                            marker_color = ftxui::Color::Red;
+                            text = tr("overview.not_scanned");
+                        } else if (i == active_) {
+                            marker = "◌ ";
+                            marker_color = ftxui::Color::Yellow;
+                            text = tr("overview.scanning");
+                        } else {
+                            marker = "· ";
+                            marker_color = ftxui::Color::GrayDark;
+                            text = tr("overview.waiting");
+                        }
+                    } else if (usage_[i]->missing) {
+                        marker = "✗ ";
+                        marker_color = ftxui::Color::Red;
+                        text = tr("overview.not_found");
+                    } else {
+                        marker = "● ";
+                        marker_color = ftxui::Color::Green;
+                        size_text = preen::ui::size_column(usage_[i]->bytes);
+                        if (usage_[i]->partial) {
+                            size_text += " *";
+                        }
+                    }
+                    text += "  ";
+                    text += preen::ui::source_label(sources_[i].category);
+                    text += "  ";
+                    text += sources_[i].root.native();
+                    row_elements.push_back(list_row(std::move(marker), std::move(size_text),
+                                                    std::move(text), i == current_,
+                                                    ftxui::Color::White, marker_color));
+                }
+            }
+            lines.push_back(flex_rows(std::move(row_elements)));
+            lines.push_back(footer_hint(tr("overview.note")));
+            lines.push_back(footer_line(tr("vim.overview.keys")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(current_, static_cast<int>(sources_.size()), 1, motion);
+            }
+            return {};
+        }
+        if (event == Event::Escape) {
+            stopping_ = true;
+            stop_scan(false);
+            return {};
+        }
+        if (event == Event::Return || is_char(event, "l")) {
+            if (sources_.empty()) {
+                return {};
+            }
+            const auto selected = current_;
+            if (sources_[selected].category == DiskCategory::trash) {
+                return Transition::push(std::make_unique<TrashScreen>(screen_,
+                                                                      sources_[selected].root));
+            }
+            return Transition::push(std::make_unique<BrowseScreen>(screen_, sources_, selected, true));
+        }
+        if (is_char(event, "q")) {
+            return Transition::quit();
+        }
+        return {};
+    }
+
+private:
+    struct Usage {
+        std::uint64_t bytes;
+        bool partial;
+        bool missing;
+    };
+
+    void start_scan() {
+        stop_scan(true);
+        {
+            const std::lock_guard lock(mutex_);
+            usage_.assign(sources_.size(), std::nullopt);
+            active_ = 0;
+        }
+        stopping_ = false;
+        worker_ = std::jthread([this](std::stop_token stop) {
+            try {
+                for (std::size_t index = 0; index < sources_.size() && !stop.stop_requested(); ++index) {
+                    const auto result = scan_directory(sources_[index].root, {stop, {}});
+                    const bool missing = result.entries.empty() && result.issues.size() == 1 &&
+                                         result.issues.front().error ==
+                                             std::errc::no_such_file_or_directory &&
+                                         result.issues.front().path == sources_[index].root;
+                    {
+                        const std::lock_guard lock(mutex_);
+                        usage_[index] = Usage{
+                            result.allocated_bytes, result.cancelled || !result.issues.empty(), missing
+                        };
+                        active_ = index + 1;
+                    }
+                    screen_.PostEvent(Event::Custom);
+                }
+            } catch (...) {
+            }
+            screen_.PostEvent(Event::Custom);
+        });
+    }
+
+    void stop_scan(bool join) {
+        if (worker_.joinable()) {
+            worker_.request_stop();
+            if (join) {
+                worker_.join();
+            }
+        }
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    const std::vector<DiskSource>& sources_;
+    std::vector<std::optional<Usage>> usage_;
+    std::mutex mutex_;
+    std::size_t active_ = 0;
+    std::size_t current_ = 0;
+    bool stopping_ = false;
+    std::jthread worker_;
+    VimState vim_;
+};
+
+class App {
+public:
+    explicit App(ftxui::ScreenInteractive& screen) : screen_(screen) {}
+
+    void start(std::unique_ptr<Screen> initial) {
+        stack_.push_back(std::move(initial));
+        bool resumed = false;
+        auto renderer = ftxui::Renderer([this, &resumed] {
+            if (!resumed) {
+                // FTXUI installs its task sender inside Loop(); starting the
+                // initial scan from the first render guarantees completion
+                // events are not posted into a not-yet-running loop.
+                resumed = true;
+                stack_.back()->OnResume(false);
+            }
+            return stack_.back()->Render();
+        });
+        auto root = renderer | ftxui::CatchEvent([this](Event event) {
+            if (stack_.empty()) {
+                return true;
+            }
+            auto transition = stack_.back()->OnEvent(event);
+            apply(std::move(transition));
+            return true;
+        });
+        try {
+            screen_.Loop(root);
+        } catch (...) {
+            stack_.clear();
+            throw;
+        }
+        // Stop screen workers before the caller's source list goes away.
+        stack_.clear();
+    }
+
+private:
+    void apply(Transition transition) {
+        switch (transition.kind) {
+        case Transition::Kind::none:
+            break;
+        case Transition::Kind::quit:
+            screen_.Exit();
+            break;
+        case Transition::Kind::push:
+            stack_.back()->OnPause();
+            stack_.push_back(std::move(transition.next));
+            stack_.back()->OnResume(false);
+            break;
+        case Transition::Kind::pop:
+            if (stack_.size() <= 1) {
+                screen_.Exit();
+                break;
+            }
+            stack_.pop_back();
+            stack_.back()->OnResume(transition.refresh_parent);
+            break;
+        }
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    std::vector<std::unique_ptr<Screen>> stack_;
+};
+
+}  // namespace
+
+int run_ftxui(const std::optional<std::filesystem::path>& directory) {
+    auto screen = ftxui::ScreenInteractive::Fullscreen();
+    screen.TrackMouse(false);
+
+    std::vector<DiskSource> sources;
+    if (directory) {
+        sources.push_back({DiskCategory::directory, *directory});
+    } else {
+        sources = discover_disk_sources();
+    }
+
+    // Declare the app after the sources so workers are joined while the
+    // referenced source list is still alive.
+    App app(screen);
+    if (directory) {
+        app.start(std::make_unique<BrowseScreen>(screen, sources, 0, false));
+    } else {
+        app.start(std::make_unique<OverviewScreen>(screen, sources));
+    }
+    return 0;
+}
+
+}  // namespace preen::tui

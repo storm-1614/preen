@@ -74,8 +74,11 @@ def main():
                 environment.pop("PREEN_LANG", None)
             else:
                 environment["PREEN_LANG"] = "zh-CN"
+            arguments = [sys.argv[1], "--ui=ncurses"]
+            if not (cleanup or yay_cleanup or english):
+                arguments.append(str(root))
             with subprocess.Popen(
-                [sys.argv[1]] if cleanup or yay_cleanup or english else [sys.argv[1], str(root)],
+                arguments,
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,

@@ -23,9 +23,33 @@ target_compile_options(preen-scan PRIVATE -Wall -Wextra -Wpedantic)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
-add_executable(preen src/tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/overview_view.cpp src/trash_view.cpp)
+option(PREEN_FTXUI "Build the FTXUI frontend" ON)
+
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/overview_view.cpp src/trash_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
+
+if(PREEN_FTXUI)
+    find_package(ftxui 6.1 CONFIG QUIET)
+    if(NOT ftxui_FOUND)
+        include(FetchContent)
+        set(FTXUI_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+        set(FTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(FTXUI_BUILD_TESTS_FUZZER OFF CACHE BOOL "" FORCE)
+        set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+        set(FTXUI_CLANG_TIDY OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(ftxui
+            GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
+            GIT_TAG v6.1.9
+            GIT_SHALLOW TRUE
+            GIT_PROGRESS TRUE)
+        FetchContent_MakeAvailable(ftxui)
+    endif()
+    target_sources(preen PRIVATE src/ftxui_tui.cpp)
+    target_link_libraries(preen PRIVATE ftxui::screen ftxui::dom ftxui::component)
+    target_compile_definitions(preen PRIVATE PREEN_HAVE_FTXUI=1)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -74,5 +98,13 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> english)
         add_test(NAME tui_language_fallback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> language_fallback)
+        add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
+        if(PREEN_FTXUI)
+            foreach(ftxui_mode IN ITEMS colors default environment navigation vim_motion cleanup yay_directory trash)
+                add_test(NAME tui_ftxui_${ftxui_mode} COMMAND ${Python3_EXECUTABLE} -B
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_ftxui_smoke.py $<TARGET_FILE:preen> ${ftxui_mode})
+            endforeach()
+        endif()
     endif()
 endif()

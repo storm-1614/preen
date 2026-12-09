@@ -3,6 +3,7 @@
 #include "preen/disk_sources.hpp"
 #include "preen/i18n.hpp"
 #include "preen/byte_size.hpp"
+#include "ui_text.hpp"
 
 #include <cwchar>
 #include <filesystem>
@@ -14,14 +15,7 @@
 
 namespace preen::terminal {
 
-inline std::string size_column(std::uint64_t bytes) {
-    constexpr std::size_t width = 10;
-    auto text = format_bytes(bytes);
-    if (text.size() < width) {
-        text.insert(0, width - text.size(), ' ');
-    }
-    return text;
-}
+using preen::ui::size_column;
 
 inline void draw_line(int row, int width, std::string_view text, bool selected = false) {
     if (width <= 1) {

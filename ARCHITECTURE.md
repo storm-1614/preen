@@ -29,7 +29,7 @@
 | `preen_core` | C++20 共享静态库，负责来源发现、文件遍历、空间统计、TOML 规则、提供器、清理计划与用户级执行。公共类型使用标准 C++ 类型。 |
 | `preen_app` | 共用应用层薄库，负责会话、后台任务、选择、确认与执行状态，以及调用授权适配器。 |
 | `preen_i18n` | 共享语言目录和容量显示。核心错误逐步改成稳定错误码与结构化参数，在展示时翻译。 |
-| `preen` | ncursesw 终端版，负责键盘、屏幕和终端授权交接。 |
+| `preen` | FTXUI 终端版（默认）与 ncursesw 兼容界面，负责键盘、屏幕和终端授权交接。FTXUI 前端使用 vim 风格移动键、彩色标题栏与高亮选中行；用 `--ui=ncurses` 或 `PREEN_TUI=ncurses` 可切回原界面。 |
 | `preen-gui` | Qt 6 Widgets 桌面版，构建基线 Qt 6.5，采用 Qt 的模型与视图。Qt 类型留在图形适配层，使用系统 Qt 动态库。 [Qt Widgets](https://doc.qt.io/qt-6.5/qtwidgets-index.html) |
 | `preen-scan` | 只读扫描命令，沿用按字节输出和现有退出语义。 |
 | `preen-helper` | 一次性特权入口，v1 仅支持受限的 Pacman 缓存清理。共享窄协议和原生策略验证代码。 |
