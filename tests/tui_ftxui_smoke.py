@@ -266,6 +266,87 @@ def filter_cache(binary, root):
         os.close(master)
 
 
+def settings_theme(binary, root):
+    config = root / "config.toml"
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment(PREEN_CONFIG=str(config))
+    environment.pop("PREEN_TUI", None)
+    environment.pop("PREEN_THEME", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, "FTXUI · dark".encode())
+        os.write(master, b"T")
+        expect_output(master, b"Theme picker")
+        os.write(master, b"j")
+        expect_output(master, "FTXUI · light".encode())
+        os.write(master, b"s")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+    assert 'theme = "light"' in config.read_text()
+
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, "FTXUI · light".encode())
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+    config.write_text('theme = "auto"\n')
+    auto_environment = {**environment, "COLORFGBG": "0;15"}
+    master, process = open_terminal([binary, str(root)], auto_environment)
+    try:
+        expect_output(master, "FTXUI · light".encode())
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def settings_language(binary, root):
+    config = root / "config.toml"
+    config.write_text('language = "zh-CN"\ntheme = "dark"\n')
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment(PREEN_CONFIG=str(config))
+    environment.pop("PREEN_TUI", None)
+    environment.pop("PREEN_LANG", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, "指定目录".encode())
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def settings_frontend(binary, root):
+    config = root / "config.toml"
+    config.write_text('frontend = "ncurses"\n')
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment(PREEN_CONFIG=str(config))
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, b"Selected directory")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
 def colors(binary, root):
     (root / "root-file").write_bytes(b"x")
     master, process = open_terminal(
@@ -597,6 +678,12 @@ def main():
             filter_browse(binary, root)
         elif mode == "filter_cache":
             filter_cache(binary, root)
+        elif mode == "settings_theme":
+            settings_theme(binary, root)
+        elif mode == "settings_language":
+            settings_language(binary, root)
+        elif mode == "settings_frontend":
+            settings_frontend(binary, root)
         elif mode == "environment":
             environment(binary, root)
         elif mode == "vim_motion":

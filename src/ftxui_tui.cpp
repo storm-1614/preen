@@ -6,6 +6,7 @@
 #include "preen/journal_cleanup.hpp"
 #include "preen/log_cleanup.hpp"
 #include "preen/pacman_cleanup.hpp"
+#include "preen/settings.hpp"
 #include "preen/scan.hpp"
 #include "preen/trash.hpp"
 #include "cleanup_rows.hpp"
@@ -160,10 +161,33 @@ const std::array<Theme, 3> kThemes{{
      ftxui::Color::Default, ftxui::Color::Default},
 }};
 
+constexpr std::array<std::string_view, 4> kThemeChoices{"auto", "dark", "light", "mono"};
+
 std::size_t g_theme_index = 0;
+std::string g_theme_choice = "dark";
+
+bool terminal_is_light() {
+    const auto* value = std::getenv("COLORFGBG");
+    if (value == nullptr || *value == '\0') {
+        return false;
+    }
+    const std::string_view text(value);
+    const auto separator = text.rfind(';');
+    const auto background = separator == std::string_view::npos ? text : text.substr(separator + 1);
+    int index = -1;
+    const auto parsed = std::from_chars(background.data(), background.data() + background.size(), index);
+    if (parsed.ec != std::errc{} || parsed.ptr != background.data() + background.size()) {
+        return false;
+    }
+    return index == 7 || index >= 9;
+}
 
 const Theme& theme() {
     return kThemes[g_theme_index];
+}
+
+std::string_view theme_choice() {
+    return g_theme_choice;
 }
 
 std::string_view theme_label() {
@@ -176,6 +200,29 @@ std::string_view theme_label() {
     return tr("theme.dark");
 }
 
+std::string_view theme_option_label(std::string_view choice) {
+    if (choice == "auto") {
+        return tr("theme.auto");
+    }
+    if (choice == "light") {
+        return tr("theme.light");
+    }
+    if (choice == "mono") {
+        return tr("theme.mono");
+    }
+    return tr("theme.dark");
+}
+
+std::size_t theme_choice_index() {
+    const auto choice = theme_choice();
+    for (std::size_t index = 0; index < kThemeChoices.size(); ++index) {
+        if (kThemeChoices[index] == choice) {
+            return index;
+        }
+    }
+    return 1;
+}
+
 bool set_theme(std::string_view name) {
     std::string value(name);
     std::ranges::transform(value, value.begin(), [](unsigned char character) {
@@ -184,9 +231,15 @@ bool set_theme(std::string_view name) {
     if (value == "default") {
         value = "dark";
     }
+    if (value == "auto") {
+        g_theme_choice = "auto";
+        g_theme_index = terminal_is_light() ? 1 : 0;
+        return true;
+    }
     for (std::size_t index = 0; index < kThemes.size(); ++index) {
         if (kThemes[index].name == value) {
             g_theme_index = index;
+            g_theme_choice = value;
             return true;
         }
     }
@@ -195,6 +248,7 @@ bool set_theme(std::string_view name) {
 
 void cycle_theme() {
     g_theme_index = (g_theme_index + 1) % kThemes.size();
+    g_theme_choice = kThemes[g_theme_index].name;
 }
 
 ftxui::Color theme_fg(ftxui::Color color) {
@@ -446,6 +500,7 @@ public:
     virtual void OnResume(bool refresh) { (void)refresh; }
     virtual void OnPause() {}
     [[nodiscard]] virtual bool is_help() const { return false; }
+    [[nodiscard]] virtual bool is_theme_picker() const { return false; }
     [[nodiscard]] virtual bool can_open_help() const { return true; }
 };
 
@@ -3960,6 +4015,7 @@ std::vector<HelpSection> help_sections() {
             {"5j / 3k", tr("help.action.count")},
             {"? / F1", tr("help.action.help")},
             {"F2", tr("help.action.theme")},
+            {"T / F3", tr("help.action.theme_picker")},
             {"q", tr("help.action.quit")},
         }},
         {tr("help.section.overview"), {
@@ -4166,6 +4222,93 @@ private:
     VimState vim_;
 };
 
+class ThemePickerScreen final : public Screen {
+public:
+    explicit ThemePickerScreen(ftxui::ScreenInteractive& screen)
+        : screen_(screen), original_choice_(theme_choice()), selected_(theme_choice_index()) {}
+
+    [[nodiscard]] bool is_theme_picker() const override { return true; }
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (height < 7) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("theme.title")));
+        lines.push_back(notice_.empty() ? footer_hint(tr("theme.subtitle")) :
+                                          footer_notice(notice_));
+        for (std::size_t index = 0; index < kThemeChoices.size(); ++index) {
+            const auto choice = kThemeChoices[index];
+            std::string text(theme_option_label(choice));
+            if (choice == "auto") {
+                text += "  (" + trf("theme.auto_detail", theme_label()) + ")";
+            }
+            lines.push_back(list_row(index == selected_ ? "● " : "  ", "", std::move(text),
+                                     index == selected_, ftxui::Color::White,
+                                     index == selected_ ? ftxui::Color::Green :
+                                                          ftxui::Color::GrayDark));
+        }
+        lines.push_back(ftxui::filler());
+        lines.push_back(footer_line(tr("theme.keys")));
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        if (event == Event::Escape || event == Event::F3 || is_char(event, "q") ||
+            is_char(event, "T")) {
+            set_theme(original_choice_);
+            return Transition::pop(false);
+        }
+        if (event == Event::F2) {
+            selected_ = (selected_ + 1) % kThemeChoices.size();
+            preview();
+            return {};
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(selected_, static_cast<int>(kThemeChoices.size()), 4, motion);
+                preview();
+            }
+            return {};
+        }
+        if (event == Event::Return) {
+            set_theme(kThemeChoices[selected_]);
+            return Transition::pop(false);
+        }
+        if (is_char(event, "s")) {
+            set_theme(kThemeChoices[selected_]);
+            auto settings = load_settings(settings_path());
+            settings.theme = std::string(kThemeChoices[selected_]);
+            if (save_settings(settings, settings_path())) {
+                return Transition::pop(false);
+            }
+            notice_ = tr("theme.save_failed");
+        }
+        return {};
+    }
+
+private:
+    void preview() {
+        set_theme(kThemeChoices[selected_]);
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    std::string original_choice_;
+    std::size_t selected_ = 1;
+    std::string notice_;
+    VimState vim_;
+};
+
 class App {
 public:
     explicit App(ftxui::ScreenInteractive& screen) : screen_(screen) {}
@@ -4187,10 +4330,17 @@ public:
             if (stack_.empty()) {
                 return true;
             }
-            if (event == Event::F2) {
+            if (event == Event::F2 && !stack_.back()->is_theme_picker()) {
                 cycle_theme();
                 screen_.PostEvent(Event::Custom);
                 return true;
+            }
+            if (event == Event::F3 ||
+                (is_char(event, "T") && stack_.back()->can_open_help())) {
+                if (!stack_.back()->is_theme_picker()) {
+                    open_theme_picker();
+                    return true;
+                }
             }
             if (!stack_.back()->is_help()) {
                 if (event == Event::F1) {
@@ -4220,6 +4370,12 @@ private:
     void open_help() {
         stack_.back()->OnPause();
         stack_.push_back(std::make_unique<HelpScreen>(screen_));
+        stack_.back()->OnResume(false);
+    }
+
+    void open_theme_picker() {
+        stack_.back()->OnPause();
+        stack_.push_back(std::make_unique<ThemePickerScreen>(screen_));
         stack_.back()->OnResume(false);
     }
 

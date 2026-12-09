@@ -53,6 +53,10 @@ struct CleanupRules {
     unsigned pacman_keep;
 };
 
+// Restrict the default rule snapshot to the listed rule IDs. An empty list
+// keeps every rule. Call before the first default_cleanup_rules() lookup.
+void set_enabled_rule_ids(std::vector<std::string> ids);
+
 [[nodiscard]] CleanupRules load_cleanup_rules(const std::filesystem::path& directory);
 [[nodiscard]] const CleanupRules& default_cleanup_rules();
 [[nodiscard]] std::filesystem::path default_rules_directory();

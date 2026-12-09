@@ -60,9 +60,10 @@ PREEN_THEME=mono ./build/preen   # monochrome theme
 CMake uses an installed FTXUI 6.1 package when available and otherwise fetches
 FTXUI v6.1.9 from upstream at configure time. Configure with
 `-DPREEN_FTXUI=OFF` to omit it; the ncurses interface then becomes the default.
-Three themes are available: `dark` (default), `light`, and `mono`. Choose one
-with `--theme=dark|light|mono` or `PREEN_THEME`, or press `F2` to cycle at
-runtime. In the dark theme the blue title bar and yellow `FTXUI · theme` badge
+Four theme choices are available: `auto`, `dark` (default), `light`, and
+`mono`. Choose one with `--theme=auto|dark|light|mono` or `PREEN_THEME`, press
+`F2` to cycle, or press `T` / `F3` to open the theme picker. `auto` follows the
+terminal background reported by `COLORFGBG` and falls back to dark. In the dark theme the blue title bar and yellow `FTXUI · theme` badge
 distinguish the interface; selected rows use a bright blue background, sizes
 are cyan, folders are yellow, status or result rows use green, yellow, and red,
 and the bottom key hints are bright white. Press `?` or `F1` for the localized
@@ -91,6 +92,7 @@ and `s` toggles size/name sorting.
 | `h` / `q` | Go back or quit, as shown in the footer |
 | `?` / `F1` | Open the localized key help |
 | `F2` | Cycle the dark, light, and mono themes |
+| `T` / `F3` | Open the theme picker; `s` saves the choice |
 
 The original ncurses key bindings remain available with `--ui=ncurses` or
 `PREEN_TUI=ncurses`.
@@ -138,6 +140,24 @@ Press `/` to search by name or original path, `Enter` for item details, and `Spa
 
 Press `D` and enter the minimum number of days since deletion. For example, entering 30 includes items deleted at least 30 full days ago. Each day is 24 hours, based on the deletion time recorded in `.trashinfo`. Items with an unknown deletion time are excluded from this filter. The `e` key lists items with scan issues, including missing trash files or metadata. [FreeDesktop Trash specification](https://specifications.freedesktop.org/trash/latest/)
 
+## Settings
+
+preen reads `${PREEN_CONFIG}`, or
+`${XDG_CONFIG_HOME:-$HOME/.config}/preen/config.toml` when that override is not
+set. Command-line options override environment variables, which override the
+config file:
+
+```toml
+theme = "auto"          # auto, dark, light, or mono
+language = "en"         # optional; PREEN_LANG overrides it
+frontend = "ftxui"      # optional; ftxui or ncurses
+rules = ["desktop-thumbnails", "yay-build-dirs"]  # optional; empty enables all rules
+```
+
+The theme picker writes the selected theme back to this file when you press
+`s`. Language, frontend, and enabled rule IDs can be edited here; restart preen
+after changing them.
+
 ## Rules and development
 
 - [Cleanup rules](rules/README.md) describes the TOML format. Set `PREEN_RULES_DIR` to use a different rule directory.
@@ -165,7 +185,7 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.
 - [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.
 - [x] Add `/` filtering, `n` / `N` match jumps, and `s` sorting to the directory, application cache, and Pacman lists.
-- [ ] Persist theme, language, default frontend, and enabled rules in XDG config; add a theme picker and an `auto` theme.
+- [x] Persist theme, language, default frontend, and enabled rules in XDG config; add a theme picker and an `auto` theme.
 - [ ] Add a side detail pane with path, size, mtime, type, and matching rule metadata.
 - [ ] Add per-item confirmation exclusions, report export, copy-path, free-space delta, and typed confirmation for large deletions.
 - [ ] Add ASCII icon and no-color modes, long-path elision or horizontal scrolling, and a compact small-terminal layout.

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <toml++/toml.hpp>
 
@@ -17,14 +18,11 @@ struct Catalog {
     Messages messages;
 };
 
-std::string requested_language() {
-    const auto* raw = std::getenv("PREEN_LANG");
-    if (raw == nullptr || *raw == '\0') {
-        return "en";
-    }
+std::optional<std::string> language_override;
 
+std::string normalize_language(std::string_view raw) {
     std::string language;
-    for (char ch : std::string_view(raw)) {
+    for (char ch : raw) {
         if (ch >= 'A' && ch <= 'Z') {
             ch = static_cast<char>(ch - 'A' + 'a');
         }
@@ -33,11 +31,22 @@ std::string requested_language() {
         }
         language += ch;
     }
-    if (language.starts_with('-') || language.ends_with('-') ||
+    if (language.empty() || language.starts_with('-') || language.ends_with('-') ||
         language.find("--") != language.npos) {
         return "en";
     }
     return language;
+}
+
+std::string requested_language() {
+    if (language_override) {
+        return normalize_language(*language_override);
+    }
+    const auto* raw = std::getenv("PREEN_LANG");
+    if (raw == nullptr || *raw == '\0') {
+        return "en";
+    }
+    return normalize_language(raw);
 }
 
 void load_messages(Catalog& catalog, const fs::path& file, const std::string& locale) {
@@ -77,6 +86,10 @@ const Catalog& messages() {
 }
 
 }  // namespace
+
+void set_ui_language(std::string_view language) {
+    language_override = std::string(language);
+}
 
 std::string_view ui_language() {
     return messages().language;

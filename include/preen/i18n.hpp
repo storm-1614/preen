@@ -6,6 +6,9 @@
 
 namespace preen {
 
+// Must be called before the first translation lookup.
+void set_ui_language(std::string_view language);
+
 [[nodiscard]] std::string_view ui_language();
 [[nodiscard]] const std::string& tr(std::string_view key);
 

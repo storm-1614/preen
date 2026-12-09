@@ -21,7 +21,8 @@ add_library(preen_core
     src/disk_sources.cpp
     src/cleanup_rules.cpp
     src/i18n.cpp
-    src/trash.cpp)
+    src/trash.cpp
+    src/settings.cpp)
 target_include_directories(preen_core PUBLIC include)
 target_compile_features(preen_core PUBLIC cxx_std_20)
 target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus SQLite::SQLite3)
@@ -74,6 +75,9 @@ if(BUILD_TESTING)
     add_executable(byte_size_test tests/byte_size_test.cpp)
     target_link_libraries(byte_size_test PRIVATE preen_core)
     add_test(NAME byte_size_format COMMAND byte_size_test)
+    add_executable(settings_test tests/settings_test.cpp)
+    target_link_libraries(settings_test PRIVATE preen_core)
+    add_test(NAME user_settings COMMAND settings_test)
     add_executable(disk_sources_test tests/disk_sources_test.cpp)
     target_link_libraries(disk_sources_test PRIVATE preen_core)
     add_test(NAME disk_sources COMMAND disk_sources_test)
@@ -162,7 +166,7 @@ if(BUILD_TESTING)
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)
-            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt theme theme_cli filter_browse filter_cache navigation vim_motion cleanup yay_directory trash system_logs)
+            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt theme theme_cli filter_browse filter_cache settings_theme settings_language settings_frontend navigation vim_motion cleanup yay_directory trash system_logs)
                 add_test(NAME tui_ftxui_${ftxui_mode} COMMAND ${Python3_EXECUTABLE} -B
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_ftxui_smoke.py $<TARGET_FILE:preen> ${ftxui_mode})
             endforeach()

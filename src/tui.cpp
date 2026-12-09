@@ -1,5 +1,6 @@
 #include "preen/cache_cleanup.hpp"
 #include "preen/i18n.hpp"
+#include "preen/settings.hpp"
 #include "tui_run.hpp"
 
 #include <algorithm>
@@ -42,6 +43,12 @@ std::string folded(std::string_view text) {
     return result;
 }
 
+bool known_theme(std::string_view name) {
+    const auto value = folded(name);
+    return value == "auto" || value == "dark" || value == "light" || value == "mono" ||
+           value == "default";
+}
+
 std::optional<Frontend> frontend_from(std::string_view name) {
     const auto value = folded(name);
     if (value == "ftxui") {
@@ -56,8 +63,14 @@ std::optional<Frontend> frontend_from(std::string_view name) {
     return std::nullopt;
 }
 
-Options parse_options(int argc, char** argv) {
+Options parse_options(int argc, char** argv, const preen::UserSettings& settings) {
     Options options;
+    if (const auto frontend = frontend_from(settings.frontend)) {
+        options.frontend = *frontend;
+    }
+    if (!settings.theme.empty()) {
+        options.theme = settings.theme;
+    }
     bool explicit_frontend = false;
     bool explicit_theme = false;
     bool positional_only = false;
@@ -129,12 +142,25 @@ Options parse_options(int argc, char** argv) {
 int main(int argc, char** argv) {
     std::setlocale(LC_ALL, "");
     try {
+        auto settings = preen::load_settings(preen::settings_path());
+        if (!known_theme(settings.theme)) {
+            settings.theme = "dark";
+        }
+        const auto* environment_language = std::getenv("PREEN_LANG");
+        const std::string requested_language =
+            environment_language != nullptr && *environment_language != '\0'
+                ? environment_language : settings.language;
+        if (!requested_language.empty()) {
+            preen::set_ui_language(requested_language);
+        }
+        preen::set_enabled_rule_ids(settings.rules);
+
         const auto language = preen::ui_language();
         if (language == "en" || language.starts_with("en-")) {
             std::setlocale(LC_MESSAGES, "C");
         }
 
-        const auto options = parse_options(argc, argv);
+        const auto options = parse_options(argc, argv, settings);
         if (options.help) {
             std::cout << tr("tui.usage") << '\n';
 #ifdef PREEN_HAVE_FTXUI

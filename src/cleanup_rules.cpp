@@ -353,9 +353,25 @@ fs::path default_rules_directory() {
     return PREEN_RULES_DIR;
 }
 
+std::vector<std::string> enabled_rule_ids;
+
+void set_enabled_rule_ids(std::vector<std::string> ids) {
+    enabled_rule_ids = std::move(ids);
+}
+
 const CleanupRules& default_cleanup_rules() {
     static const auto rules = [] {
-        return load_cleanup_rules(default_rules_directory());
+        auto loaded = load_cleanup_rules(default_rules_directory());
+        if (enabled_rule_ids.empty()) {
+            return loaded;
+        }
+        const auto enabled = [](const std::string& id) {
+            return std::ranges::find(enabled_rule_ids, id) != enabled_rule_ids.end();
+        };
+        std::erase_if(loaded.files, [&](const auto& rule) { return !enabled(rule.id); });
+        std::erase_if(loaded.directories, [&](const auto& rule) { return !enabled(rule.id); });
+        std::erase_if(loaded.logs, [&](const auto& rule) { return !enabled(rule.id); });
+        return loaded;
     }();
     return rules;
 }
