@@ -325,6 +325,64 @@ Element blank_line() {
     return ftxui::text(" ");
 }
 
+void erase_last_utf8(std::string& text) {
+    if (text.empty()) {
+        return;
+    }
+    std::size_t position = text.size() - 1;
+    while (position > 0 && (static_cast<unsigned char>(text[position]) & 0xC0) == 0x80) {
+        --position;
+    }
+    text.erase(position);
+}
+
+bool matches_filter(std::string_view value, std::string_view query) {
+    if (query.empty()) {
+        return true;
+    }
+    return preen::ui::folded(value).find(preen::ui::folded(query)) != std::string::npos;
+}
+
+enum class ListSort { size, name };
+
+std::string sort_label(ListSort sort) {
+    return sort == ListSort::size ? tr("list.sort_size") : tr("list.sort_name");
+}
+
+template <typename Submit, typename Change>
+bool handle_text_prompt(const Event& event, bool& active, std::string& text,
+                        const Submit& submit, const Change& change) {
+    if (!active) {
+        return false;
+    }
+    if (event == Event::Escape) {
+        active = false;
+        text.clear();
+    } else if (event == Event::Return) {
+        auto value = text;
+        active = false;
+        text.clear();
+        submit(std::move(value));
+    } else if (event == Event::Backspace) {
+        erase_last_utf8(text);
+        change(text);
+    } else if (event.is_character() && text.size() < 240) {
+        text += event.character();
+        change(text);
+    }
+    return true;
+}
+
+Element filter_bar(std::string label, const std::string& text) {
+    auto content = ftxui::text(" " + std::move(label) + text + "▏") | ftxui::bold;
+    if (theme().mono) {
+        return ftxui::hbox({content | ftxui::inverted, ftxui::filler() | ftxui::inverted});
+    }
+    return ftxui::hbox({content | fg(ftxui::Color::Black) | bg(ftxui::Color::Cyan),
+                        ftxui::filler() | bg(ftxui::Color::Cyan)});
+}
+
+
 Element flex_rows(std::vector<Element> rows) {
     if (rows.empty()) {
         return ftxui::filler();
@@ -1137,12 +1195,23 @@ public:
             }
         }
         entries_ = preen::ui::rows_in(candidates, folder_);
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
-            if (entries_[i].name == focus.filename()) {
+        rebuild_visible();
+        for (std::size_t i = 0; i < visible_.size(); ++i) {
+            if (entries_[visible_[i]].name == focus.filename()) {
                 current_ = i;
                 break;
             }
         }
+    }
+
+    [[nodiscard]] bool can_open_help() const override { return !filter_active_; }
+
+    [[nodiscard]] std::string header_title() const {
+        auto display_root = cache_home_;
+        if (folder_ != "." && page_ == Page::preview) {
+            display_root /= folder_;
+        }
+        return trf("cleanup.title", display_root.native());
     }
 
     Element Render() override {
@@ -1169,12 +1238,23 @@ public:
             lines.push_back(footer_line(trf("cleanup.result", removed, report_->size()),
                                         ftxui::Color::GreenLight));
         } else {
-            lines.push_back(footer_hint(trf("cleanup.selected", selected_count_,
-                                            plan_.candidates().size(),
-                                            preen::format_bytes(estimated_))));
-            lines.push_back(footer_line(trf("cleanup.read_errors", plan_.issues().size()),
-                                        plan_.issues().empty() ? ftxui::Color::GrayDark :
-                                                                 ftxui::Color::Yellow));
+            std::string summary = trf("cleanup.selected", selected_count_,
+                                      plan_.candidates().size(),
+                                      preen::format_bytes(estimated_));
+            if (page_ == Page::preview) {
+                if (!filter_.empty()) {
+                    summary += "  ·  " + trf("list.filtered", filter_);
+                }
+                summary += "  ·  " + sort_label(sort_);
+            }
+            lines.push_back(footer_hint(std::move(summary)));
+            if (page_ == Page::preview && visible_.empty() && !filter_.empty()) {
+                lines.push_back(footer_notice(tr("list.no_matches")));
+            } else {
+                lines.push_back(footer_line(trf("cleanup.read_errors", plan_.issues().size()),
+                                            plan_.issues().empty() ? ftxui::Color::GrayDark :
+                                                                     ftxui::Color::Yellow));
+            }
         }
 
         const auto capacity = page_capacity(height, page_ == Page::preview ? 5 : 4);
@@ -1233,7 +1313,8 @@ public:
             lines.push_back(action_bar(tr("cleanup.confirm"), width));
         } else if (page_ == Page::preview) {
             lines.push_back(footer_line(tr("vim.cleanup.keys")));
-            lines.push_back(footer_line(tr("vim.cleanup.confirm_keys")));
+            lines.push_back(filter_active_ ? filter_bar("/", filter_text_) :
+                                             footer_line(tr("vim.cleanup.confirm_keys")));
         } else if (page_ == Page::issues) {
             lines.push_back(footer_line(tr("vim.cleanup.issue_keys")));
         } else {
@@ -1244,6 +1325,28 @@ public:
 
     Transition OnEvent(const Event& event) override {
         if (event == Event::Custom) {
+            return {};
+        }
+        if (filter_active_ && event == Event::Escape) {
+            filter_ = filter_before_;
+            filter_text_.clear();
+            filter_active_ = false;
+            current_ = 0;
+            rebuild_visible();
+            return {};
+        }
+        if (handle_text_prompt(
+                event, filter_active_, filter_text_,
+                [this](std::string value) {
+                    filter_ = std::move(value);
+                    current_ = 0;
+                    rebuild_visible();
+                },
+                [this](const std::string& value) {
+                    filter_ = value;
+                    current_ = 0;
+                    rebuild_visible();
+                })) {
             return {};
         }
         const auto size = view_size(screen_);
@@ -1260,6 +1363,13 @@ public:
             return Transition::pop(report_.has_value());
         }
         if (event == Event::Escape) {
+            if (page_ == Page::preview && !filter_.empty()) {
+                filter_.clear();
+                filter_text_.clear();
+                current_ = 0;
+                rebuild_visible();
+                return {};
+            }
             if (page_ == Page::confirm) {
                 current_ = preview_cursor_;
                 page_ = Page::preview;
@@ -1289,33 +1399,56 @@ public:
         if (page_ != Page::preview) {
             return {};
         }
-        if (is_char(event, " ") && !entries_.empty()) {
-            const auto& members = entries_[current_].members;
+        if (is_char(event, "/")) {
+            vim_.reset();
+            filter_before_ = filter_;
+            filter_text_ = filter_;
+            filter_active_ = true;
+        } else if (is_char(event, "s")) {
+            sort_ = sort_ == ListSort::size ? ListSort::name : ListSort::size;
+            current_ = 0;
+            rebuild_visible();
+        } else if (is_char(event, "n") && !filter_.empty() && row_count() != 0) {
+            current_ = (current_ + 1) % row_count();
+        } else if (is_char(event, "N") && !filter_.empty() && row_count() != 0) {
+            current_ = (current_ + row_count() - 1) % row_count();
+        } else if (is_char(event, " ") && !visible_.empty()) {
+            const auto& members = entries_[visible_[current_]].members;
             const bool mark = !std::ranges::all_of(members, [this](auto index) { return selected_[index]; });
             for (const auto index : members) {
                 change_selection(index, mark);
             }
         } else if (is_char(event, "a")) {
-            const bool mark = !std::ranges::all_of(entries_, [this](const auto& entry) {
-                return std::ranges::all_of(entry.members, [this](auto index) { return selected_[index]; });
+            const bool mark = !std::ranges::all_of(visible_, [this](auto index) {
+                return std::ranges::all_of(entries_[index].members, [this](auto member) {
+                    return selected_[member];
+                });
             });
-            for (const auto& entry : entries_) {
-                for (const auto index : entry.members) {
-                    change_selection(index, mark);
+            for (const auto index : visible_) {
+                for (const auto member : entries_[index].members) {
+                    change_selection(member, mark);
                 }
             }
-        } else if ((is_char(event, "l") || event == Event::Return) && !entries_.empty() &&
-                   entries_[current_].folder) {
-            folder_ = (folder_ / entries_[current_].name).lexically_normal();
+        } else if ((is_char(event, "l") || event == Event::Return) && !visible_.empty() &&
+                   entries_[visible_[current_]].folder) {
+            folder_ = (folder_ / entries_[visible_[current_]].name).lexically_normal();
             entries_ = preen::ui::rows_in(plan_.candidates(), folder_);
+            filter_.clear();
+            filter_text_.clear();
+            filter_active_ = false;
             current_ = 0;
+            rebuild_visible();
         } else if (is_char(event, "h") && folder_ != ".") {
             folder_ = folder_.parent_path();
             if (folder_.empty()) {
                 folder_ = ".";
             }
             entries_ = preen::ui::rows_in(plan_.candidates(), folder_);
+            filter_.clear();
+            filter_text_.clear();
+            filter_active_ = false;
             current_ = 0;
+            rebuild_visible();
         } else if (is_char(event, "d") && selected_count_ != 0 && height >= 7) {
             confirmed_.clear();
             for (std::size_t index = 0; index < selected_.size(); ++index) {
@@ -1347,6 +1480,23 @@ private:
         return 0;
     }
 
+    void rebuild_visible() {
+        visible_.clear();
+        for (std::size_t index = 0; index < entries_.size(); ++index) {
+            if (matches_filter(entries_[index].name.native(), filter_)) {
+                visible_.push_back(index);
+            }
+        }
+        if (sort_ == ListSort::size) {
+            std::stable_sort(visible_.begin(), visible_.end(), [this](auto left, auto right) {
+                return entries_[left].bytes > entries_[right].bytes;
+            });
+        }
+        if (current_ >= visible_.size()) {
+            current_ = visible_.empty() ? 0 : visible_.size() - 1;
+        }
+    }
+
     void change_selection(std::size_t index, bool marked) {
         if (marked == selected_[index]) {
             return;
@@ -1373,6 +1523,12 @@ private:
     fs::path folder_ = ".";
     std::vector<std::size_t> confirmed_;
     std::vector<preen::ui::CandidateRow> entries_;
+    std::vector<std::size_t> visible_;
+    std::string filter_;
+    std::string filter_before_;
+    bool filter_active_ = false;
+    std::string filter_text_;
+    ListSort sort_ = ListSort::name;
     Page page_ = Page::preview;
     VimState vim_;
 };
@@ -1382,7 +1538,11 @@ public:
     explicit PacmanCleanupScreen(ftxui::ScreenInteractive& screen)
         : screen_(screen), keep_(configured_pacman_keep()),
           catalog_(preview_pacman(PacmanPolicy{keep_, {}}, runner_)),
-          groups_(preen::ui::package_groups(catalog_)) {}
+          groups_(preen::ui::package_groups(catalog_)) {
+        rebuild_visible();
+    }
+
+    [[nodiscard]] bool can_open_help() const override { return !filter_active_; }
 
     Element Render() override {
         const auto size = view_size(screen_);
@@ -1438,10 +1598,16 @@ public:
                     estimate += group.estimated_bytes;
                 }
             }
-            lines.push_back(footer_hint(trf("pacman.selection", selected_.size(), groups_.size(),
-                                            preen::format_bytes(estimate))));
+            std::string summary = trf("pacman.selection", selected_.size(), groups_.size(),
+                                      preen::format_bytes(estimate));
+            if (!filter_.empty()) {
+                summary += "  ·  " + trf("list.filtered", filter_);
+            }
+            summary += "  ·  " + sort_label(sort_);
+            lines.push_back(footer_hint(std::move(summary)));
             lines.push_back(notice_.empty() ?
-                            footer_hint(groups_.empty() ? tr("pacman.empty") : tr("pacman.scope")) :
+                            footer_hint(visible_groups_.empty() && !filter_.empty() ? tr("list.no_matches") :
+                                        groups_.empty() ? tr("pacman.empty") : tr("pacman.scope")) :
                             footer_notice(notice_));
         }
 
@@ -1481,13 +1647,36 @@ public:
             lines.push_back(footer_line(tr("vim.pacman.archive_keys")));
         } else {
             lines.push_back(footer_line(tr("vim.pacman.keys")));
-            lines.push_back(footer_line(tr("vim.pacman.confirm_keys")));
+            lines.push_back(filter_active_ ? filter_bar("/", filter_text_) :
+                                             footer_line(tr("vim.pacman.confirm_keys")));
         }
         return ftxui::vbox(std::move(lines));
     }
 
     Transition OnEvent(const Event& event) override {
         if (event == Event::Custom) {
+            return {};
+        }
+        if (filter_active_ && event == Event::Escape) {
+            filter_ = filter_before_;
+            filter_text_.clear();
+            filter_active_ = false;
+            current_ = 0;
+            rebuild_visible();
+            return {};
+        }
+        if (handle_text_prompt(
+                event, filter_active_, filter_text_,
+                [this](std::string value) {
+                    filter_ = std::move(value);
+                    current_ = 0;
+                    rebuild_visible();
+                },
+                [this](const std::string& value) {
+                    filter_ = value;
+                    current_ = 0;
+                    rebuild_visible();
+                })) {
             return {};
         }
         const auto size = view_size(screen_);
@@ -1505,9 +1694,22 @@ public:
             return {};
         }
         if (event == Event::Escape || is_char(event, "h")) {
+            if (page_ == Page::packages && !filter_.empty() && event == Event::Escape) {
+                filter_.clear();
+                filter_text_.clear();
+                current_ = 0;
+                rebuild_visible();
+                return {};
+            }
             if (page_ == Page::confirmation || page_ == Page::archives) {
                 page_ = Page::packages;
-                current_ = focused_group_;
+                current_ = 0;
+                for (std::size_t index = 0; index < visible_groups_.size(); ++index) {
+                    if (visible_groups_[index] == focused_group_) {
+                        current_ = index;
+                        break;
+                    }
+                }
                 notice_.clear();
             } else if (event == Event::Escape) {
                 return Transition::pop(executed_);
@@ -1532,21 +1734,37 @@ public:
         if (page_ != Page::packages || !catalog_.error.empty()) {
             return {};
         }
-        if (is_char(event, " ") && !groups_.empty()) {
-            const auto& name = groups_[current_].name;
+        if (is_char(event, "/")) {
+            vim_.reset();
+            filter_before_ = filter_;
+            filter_text_ = filter_;
+            filter_active_ = true;
+        } else if (is_char(event, "s")) {
+            sort_ = sort_ == ListSort::size ? ListSort::name : ListSort::size;
+            current_ = 0;
+            rebuild_visible();
+        } else if (is_char(event, "n") && !filter_.empty() && row_count() != 0) {
+            current_ = (current_ + 1) % row_count();
+        } else if (is_char(event, "N") && !filter_.empty() && row_count() != 0) {
+            current_ = (current_ + row_count() - 1) % row_count();
+        } else if (is_char(event, " ") && !visible_groups_.empty()) {
+            const auto& name = groups_[visible_groups_[current_]].name;
             if (!selected_.erase(name)) {
                 selected_.insert(name);
             }
         } else if (is_char(event, "a")) {
-            const bool all = selected_.size() == groups_.size();
-            selected_.clear();
-            if (!all) {
-                for (const auto& group : groups_) {
-                    selected_.insert(group.name);
+            const bool all = std::ranges::all_of(visible_groups_, [this](auto index) {
+                return selected_.contains(groups_[index].name);
+            });
+            if (all) {
+                selected_.clear();
+            } else {
+                for (const auto index : visible_groups_) {
+                    selected_.insert(groups_[index].name);
                 }
             }
-        } else if ((is_char(event, "l") || event == Event::Return) && !groups_.empty()) {
-            focused_group_ = current_;
+        } else if ((is_char(event, "l") || event == Event::Return) && !visible_groups_.empty()) {
+            focused_group_ = visible_groups_[current_];
             current_ = 0;
             page_ = Page::archives;
         } else if (is_char(event, "[") && keep_ > 0) {
@@ -1592,6 +1810,23 @@ private:
         return 0;
     }
 
+    void rebuild_visible() {
+        visible_groups_.clear();
+        for (std::size_t index = 0; index < groups_.size(); ++index) {
+            if (matches_filter(groups_[index].name, filter_)) {
+                visible_groups_.push_back(index);
+            }
+        }
+        if (sort_ == ListSort::size) {
+            std::stable_sort(visible_groups_.begin(), visible_groups_.end(), [this](auto left, auto right) {
+                return groups_[left].estimated_bytes > groups_[right].estimated_bytes;
+            });
+        }
+        if (current_ >= visible_groups_.size()) {
+            current_ = visible_groups_.empty() ? 0 : visible_groups_.size() - 1;
+        }
+    }
+
     void refresh_catalog() {
         catalog_ = preview_pacman(PacmanPolicy{keep_, {}}, runner_);
         groups_ = preen::ui::package_groups(catalog_);
@@ -1600,6 +1835,7 @@ private:
         });
         current_ = 0;
         notice_.clear();
+        rebuild_visible();
     }
 
     CommandOutput run_command(std::span<const std::string> arguments, bool interactive) {
@@ -1638,6 +1874,12 @@ private:
     unsigned keep_;
     PacmanPlan catalog_;
     std::vector<preen::ui::PackageGroup> groups_;
+    std::vector<std::size_t> visible_groups_;
+    std::string filter_;
+    std::string filter_before_;
+    bool filter_active_ = false;
+    std::string filter_text_;
+    ListSort sort_ = ListSort::name;
     std::set<std::string> selected_;
     PacmanPlan confirmed_;
     std::size_t current_ = 0;
@@ -2287,9 +2529,14 @@ public:
 
         const std::string_view status = result_.cancelled ? std::string_view(tr("scan.partial")) :
                                                             std::string_view{};
-        lines.push_back(footer_hint(trf("scan.summary", status,
-                                        preen::format_bytes(result_.allocated_bytes),
-                                        result_.issues.size())));
+        std::string summary = trf("scan.summary", status,
+                                  preen::format_bytes(result_.allocated_bytes),
+                                  result_.issues.size());
+        if (!filter_.empty()) {
+            summary += "  ·  " + trf("list.filtered", filter_);
+        }
+        summary += "  ·  " + sort_label(sort_);
+        lines.push_back(footer_hint(std::move(summary)));
         lines.push_back(footer_line(issues_visible_ ? tr("scan.errors") : tr("scan.columns"),
                                     issues_visible_ ? ftxui::Color::RedLight :
                                                       ftxui::Color::Cyan));
@@ -2300,13 +2547,14 @@ public:
         const auto rows = row_count();
         std::vector<Element> row_elements;
         for (std::size_t index = first; index < rows && index - first < visible; ++index) {
+            const auto source_index = visible_[index];
             if (issues_visible_) {
-                const auto& issue = result_.issues[index];
+                const auto& issue = result_.issues[source_index];
                 std::string line = issue.path.native() + "  (" + issue.error.message() + ")";
                 row_elements.push_back(text_row(std::move(line), index == selection_,
                                                 ftxui::Color::RedLight));
             } else {
-                const auto& entry = result_.entries[index];
+                const auto& entry = result_.entries[source_index];
                 const bool cleanable = !cleanup_path(entry.name).empty();
                 std::error_code error;
                 const bool directory = fs::is_directory(root_ / entry.name, error);
@@ -2331,9 +2579,15 @@ public:
             hint = tr("journal.open_hint");
         }
         lines.push_back(flex_rows(std::move(row_elements)));
-        lines.push_back(!notice_.empty() ? footer_notice(notice_) :
-                        footer_hint(hint.empty() ? std::string(" ") : hint));
-        lines.push_back(footer_line(tr("vim.scan.keys")));
+        if (!notice_.empty()) {
+            lines.push_back(footer_notice(notice_));
+        } else if (rows == 0 && !filter_.empty()) {
+            lines.push_back(footer_notice(tr("list.no_matches")));
+        } else {
+            lines.push_back(footer_hint(hint.empty() ? std::string(" ") : hint));
+        }
+        lines.push_back(filter_active_ ? filter_bar("/", filter_text_) :
+                                         footer_line(tr("vim.scan.keys")));
         return ftxui::vbox(std::move(lines));
     }
 
@@ -2344,8 +2598,37 @@ public:
             }
             return {};
         }
+        if (filter_active_ && event == Event::Escape) {
+            filter_ = filter_before_;
+            filter_text_.clear();
+            filter_active_ = false;
+            selection_ = 0;
+            rebuild_visible();
+            return {};
+        }
+        if (handle_text_prompt(
+                event, filter_active_, filter_text_,
+                [this](std::string value) {
+                    filter_ = std::move(value);
+                    selection_ = 0;
+                    rebuild_visible();
+                },
+                [this](const std::string& value) {
+                    filter_ = value;
+                    selection_ = 0;
+                    rebuild_visible();
+                })) {
+            return {};
+        }
         if (is_char(event, "q")) {
             return Transition::quit();
+        }
+        if (!filter_.empty() && event == Event::Escape) {
+            filter_.clear();
+            filter_text_.clear();
+            selection_ = 0;
+            rebuild_visible();
+            return {};
         }
         if (job_.pending()) {
             if (event == Event::Escape) {
@@ -2368,6 +2651,19 @@ public:
                 parents_.clear();
                 start_scan(sources_[source_].root);
             }
+        } else if (is_char(event, "/")) {
+            vim_.reset();
+            filter_before_ = filter_;
+            filter_text_ = filter_;
+            filter_active_ = true;
+        } else if (is_char(event, "s")) {
+            sort_ = sort_ == ListSort::size ? ListSort::name : ListSort::size;
+            selection_ = 0;
+            rebuild_visible();
+        } else if (is_char(event, "n") && !filter_.empty() && row_count() != 0) {
+            selection_ = (selection_ + 1) % row_count();
+        } else if (is_char(event, "N") && !filter_.empty() && row_count() != 0) {
+            selection_ = (selection_ + row_count() - 1) % row_count();
         } else if (is_char(event, "c")) {
             return open_cleanup(false);
         } else if (is_char(event, " ")) {
@@ -2378,6 +2674,7 @@ public:
             issues_visible_ = !issues_visible_;
             selection_ = 0;
             notice_.clear();
+            rebuild_visible();
         } else if (event == Event::Return || is_char(event, "l")) {
             return open_selected();
         } else if (event == Event::Backspace || is_char(event, "h")) {
@@ -2393,13 +2690,47 @@ public:
     }
 
 private:
-    [[nodiscard]] std::size_t row_count() const {
-        return issues_visible_ ? result_.issues.size() : result_.entries.size();
+    [[nodiscard]] std::size_t row_count() const { return visible_.size(); }
+
+    void rebuild_visible() {
+        visible_.clear();
+        if (issues_visible_) {
+            for (std::size_t index = 0; index < result_.issues.size(); ++index) {
+                if (matches_filter(result_.issues[index].path.native(), filter_)) {
+                    visible_.push_back(index);
+                }
+            }
+        } else {
+            for (std::size_t index = 0; index < result_.entries.size(); ++index) {
+                if (matches_filter(result_.entries[index].name.native(), filter_)) {
+                    visible_.push_back(index);
+                }
+            }
+            if (sort_ == ListSort::size) {
+                std::stable_sort(visible_.begin(), visible_.end(), [this](auto left, auto right) {
+                    return result_.entries[left].allocated_bytes >
+                           result_.entries[right].allocated_bytes;
+                });
+            } else {
+                std::stable_sort(visible_.begin(), visible_.end(), [this](auto left, auto right) {
+                    return preen::ui::folded(result_.entries[left].name.native()) <
+                           preen::ui::folded(result_.entries[right].name.native());
+                });
+            }
+        }
+        if (selection_ >= visible_.size()) {
+            selection_ = visible_.empty() ? 0 : visible_.size() - 1;
+        }
     }
 
     void start_scan(fs::path root) {
         root_ = std::move(root);
         result_ = {};
+        visible_.clear();
+        filter_.clear();
+        filter_text_.clear();
+        filter_active_ = false;
+        sort_ = ListSort::size;
         selection_ = 0;
         issues_visible_ = false;
         notice_.clear();
@@ -2411,13 +2742,11 @@ private:
             result_ = job_.take();
         } catch (const std::exception& error) {
             result_ = {};
+            visible_.clear();
             notice_ = error.what();
             return;
         }
-        std::stable_sort(result_.entries.begin(), result_.entries.end(),
-                         [](const auto& left, const auto& right) {
-                             return left.allocated_bytes > right.allocated_bytes;
-                         });
+        rebuild_visible();
     }
 
     [[nodiscard]] fs::path cleanup_path(const fs::path& entry) const {
@@ -2432,8 +2761,8 @@ private:
         const auto& source = sources_[source_];
         if (source.category == DiskCategory::application_cache) {
             fs::path focus;
-            if (!issues_visible_ && !result_.entries.empty()) {
-                focus = cleanup_path(result_.entries[selection_].name);
+            if (!issues_visible_ && !visible_.empty()) {
+                focus = cleanup_path(result_.entries[visible_[selection_]].name);
             }
             if (focus.empty() && select_entry) {
                 notice_ = tr("scan.select_checkbox");
@@ -2464,17 +2793,18 @@ private:
     }
 
     Transition open_selected() {
-        if (issues_visible_ || result_.entries.empty()) {
+        if (issues_visible_ || visible_.empty()) {
             return {};
         }
-        auto child = root_ / result_.entries[selection_].name;
+        const auto& entry = result_.entries[visible_[selection_]];
+        auto child = root_ / entry.name;
         std::error_code error;
         const auto status = fs::symlink_status(child, error);
         if (error) {
             notice_ = tr("scan.open_failed");
         } else if (!fs::is_directory(status)) {
             return Transition::push(std::make_unique<FileDetailsScreen>(
-                screen_, child, status, result_.entries[selection_].allocated_bytes));
+                screen_, child, status, entry.allocated_bytes));
         } else {
             parents_.push_back(root_);
             start_scan(std::move(child));
@@ -2490,8 +2820,14 @@ private:
     fs::path root_;
     std::vector<fs::path> parents_;
     ScanResult result_;
+    std::vector<std::size_t> visible_;
     std::size_t selection_ = 0;
     bool issues_visible_ = false;
+    std::string filter_;
+    std::string filter_before_;
+    bool filter_active_ = false;
+    std::string filter_text_;
+    ListSort sort_ = ListSort::size;
     std::string notice_;
     ScanJob job_;
     VimState vim_;
@@ -2737,6 +3073,9 @@ std::vector<HelpSection> help_sections() {
             {"Enter / l", tr("help.action.open")},
             {"h / Backspace", tr("help.action.back")},
             {"Tab", tr("help.action.switch")},
+            {"/", tr("help.action.filter")},
+            {"s", tr("help.action.sort")},
+            {"n / N", tr("help.action.match_jump")},
             {"e", tr("help.action.issues")},
             {"r", tr("help.action.rescan")},
             {"Space", tr("help.action.cleanup")},
@@ -2745,6 +3084,9 @@ std::vector<HelpSection> help_sections() {
         {tr("help.section.cache"), {
             {"Space", tr("help.action.select")},
             {"a", tr("help.action.all")},
+            {"/", tr("help.action.filter")},
+            {"s", tr("help.action.sort")},
+            {"n / N", tr("help.action.match_jump")},
             {"l / Enter", tr("help.action.open")},
             {"h", tr("help.action.back")},
             {"d", tr("help.action.confirm")},
@@ -2755,6 +3097,9 @@ std::vector<HelpSection> help_sections() {
         {tr("help.section.pacman"), {
             {"Space", tr("help.action.select")},
             {"a", tr("help.action.all")},
+            {"/", tr("help.action.filter")},
+            {"s", tr("help.action.sort")},
+            {"n / N", tr("help.action.match_jump")},
             {"l / Enter", tr("help.action.open")},
             {"[ / ]", tr("help.action.retention")},
             {"d", tr("help.action.confirm")},

@@ -202,6 +202,70 @@ def theme_cli(binary, root):
     assert "Unknown theme" in bad.stderr, bad.stderr
 
 
+def filter_browse(binary, root):
+    (root / "zebra").write_bytes(b"z" * 32768)
+    (root / "alpha").write_bytes(b"a" * 16384)
+    (root / "alpine").write_bytes(b"p" * 8192)
+    environment = base_environment()
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    try:
+        expect_output(master, b"zebra")
+        os.write(master, b"s")
+        expect_output(master, b"Sort: name")
+        os.write(master, b"s")
+        expect_output(master, b"Sort: size")
+        os.write(master, b"/")
+        os.write(master, b"zebra")
+        expect_output(master, b" /zebra")
+        os.write(master, b"\r")
+        expect_output(master, b"Filter: zebra")
+        os.write(master, b"\r")
+        expect_output(master, b"File details")
+        os.write(master, b"h")
+        os.write(master, b"\x1b")
+        time.sleep(0.15)
+        os.write(master, b"/")
+        expect_output(master, " /▏".encode())
+        os.write(master, b"\x1b")
+        time.sleep(0.15)
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def filter_cache(binary, root):
+    thumbnails = root / "thumbnails" / "normal"
+    thumbnails.mkdir(parents=True)
+    (thumbnails / ("a" * 32 + ".png")).write_bytes(b"selected")
+    (thumbnails / ("b" * 32 + ".png")).write_bytes(b"unselected")
+    environment = base_environment(PREEN_LANG="zh-CN", XDG_CACHE_HOME=str(root))
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary], environment)
+    try:
+        expect_output(master, "理羽 · 存储总览".encode())
+        os.write(master, b"\r")
+        expect_output(master, b"thumbnails")
+        os.write(master, b"c")
+        expect_output(master, b"normal/")
+        os.write(master, b"/")
+        os.write(master, b"a")
+        expect_output(master, " /a".encode())
+        os.write(master, b"\r")
+        expect_output(master, "筛选：a".encode())
+        os.write(master, b"s")
+        expect_output(master, "排序：大小".encode())
+        os.write(master, b"qq")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
 def colors(binary, root):
     (root / "root-file").write_bytes(b"x")
     master, process = open_terminal(
@@ -466,6 +530,10 @@ def main():
             theme(binary, root)
         elif mode == "theme_cli":
             theme_cli(binary, root)
+        elif mode == "filter_browse":
+            filter_browse(binary, root)
+        elif mode == "filter_cache":
+            filter_cache(binary, root)
         elif mode == "environment":
             environment(binary, root)
         elif mode == "vim_motion":

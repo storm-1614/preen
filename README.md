@@ -65,7 +65,10 @@ runtime. In the dark theme the blue title bar and yellow `FTXUI · theme` badge
 distinguish the interface; selected rows use a bright blue background, sizes
 are cyan, folders are yellow, status or result rows use green, yellow, and red,
 and the bottom key hints are bright white. Press `?` or `F1` for the localized
-key help; inside a text prompt use `F1`.
+key help; inside a text prompt use `F1`. Directory browsing, cache cleanup,
+and the Pacman package list use a vim-style `/` filter bar at the bottom of the
+screen; `Esc` cancels the current filter, then `n` / `N` jumps between matches
+and `s` toggles size/name sorting.
 
 | Key | Action |
 | --- | --- |
@@ -77,6 +80,9 @@ key help; inside a text prompt use `F1`.
 | `Enter` / `l` | Open a category, directory, file details, or a package's candidate list |
 | `Space` | Select a marked item or toggle a cleanup candidate |
 | `a` | Select all or clear the current list |
+| `/` | Filter the current list by name; empty input clears the filter |
+| `n` / `N` | Jump to the next / previous match |
+| `s` | Toggle sorting by size or name |
 | `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
 | `[` / `]` | Lower or raise the retention count in Pacman cleanup, or the large-file threshold |
 | `d` | Review the selected cleanup |
@@ -145,6 +151,20 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [ ] Support cross-device restore and restore to an alternative destination.
 - [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.
 - [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.
+- [x] Add `/` filtering, `n` / `N` match jumps, and `s` sorting to the directory, application cache, and Pacman lists.
+- [ ] Persist theme, language, default frontend, and enabled rules in XDG config; add a theme picker and an `auto` theme.
+- [ ] Add a side detail pane with path, size, mtime, type, and matching rule metadata.
+- [ ] Add per-item confirmation exclusions, report export, copy-path, free-space delta, and typed confirmation for large deletions.
+- [ ] Add ASCII icon and no-color modes, long-path elision or horizontal scrolling, and a compact small-terminal layout.
+- [ ] Add mouse support for click selection, wheel scrolling, double-click open, and confirmation actions.
+- [ ] Add range selection, cross-directory selection persistence, a command palette, and configurable keymaps.
+- [ ] Add context-sensitive help and search within the help page.
+- [ ] Add Pacman version and architecture columns plus a selected-package summary.
+- [ ] Add trash per-volume filtering and sorting, and restore conflict handling.
+- [ ] Add journal file-level selection and date range selection.
+- [ ] Add large-file grouping by directory, excluded paths, and open-containing-directory actions.
+- [ ] Add ANSI/screen snapshot tests across themes, narrow terminals, long paths, and CJK widths.
+- [ ] Cache entry type metadata to avoid per-frame `stat` calls and reduce list rendering cost.
 - [ ] Add a restricted authorization helper for system cleanup and package preen for Arch Linux.
 
 ## License
