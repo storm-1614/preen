@@ -293,12 +293,23 @@ int run_ncurses(const std::optional<std::filesystem::path>& directory) {
         return 0;
     }
     const auto sources = preen::discover_disk_sources();
-    while (const auto selected = show_disk_overview(sources)) {
-        if (sources[*selected].category == DiskCategory::trash) {
-            preen::terminal::show_trash(sources[*selected].root);
+    const auto home = [] {
+        if (const auto* value = std::getenv("HOME"); value != nullptr) {
+            return fs::path(value);
+        }
+        return fs::path(".");
+    }();
+    while (const auto choice = show_disk_overview(sources)) {
+        if (choice->kind == preen::terminal::OverviewChoice::Kind::large_files) {
+            preen::terminal::show_large_files(home);
             continue;
         }
-        if (!View(sources, *selected, true).run()) {
+        const auto selected = choice->source;
+        if (sources[selected].category == DiskCategory::trash) {
+            preen::terminal::show_trash(sources[selected].root);
+            continue;
+        }
+        if (!View(sources, selected, true).run()) {
             break;
         }
     }

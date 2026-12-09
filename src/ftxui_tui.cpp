@@ -1,6 +1,7 @@
 #include "preen/cache_cleanup.hpp"
 #include "preen/disk_sources.hpp"
 #include "preen/i18n.hpp"
+#include "preen/large_files.hpp"
 #include "preen/journal_cleanup.hpp"
 #include "preen/pacman_cleanup.hpp"
 #include "preen/scan.hpp"
@@ -24,6 +25,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <limits>
@@ -49,6 +51,13 @@ using preen::trf;
 
 bool is_char(const Event& event, std::string_view character) {
     return event.is_character() && event.character() == character;
+}
+
+fs::path home_directory() {
+    if (const auto* value = std::getenv("HOME"); value != nullptr) {
+        return fs::path(value);
+    }
+    return fs::path(".");
 }
 
 struct ViewSize {
@@ -429,6 +438,83 @@ private:
     std::atomic<long long> last_post_{0};
 };
 
+class LargeFileJob {
+public:
+    explicit LargeFileJob(ftxui::ScreenInteractive& screen) : screen_(screen) {}
+    ~LargeFileJob() { cancel(); }
+
+    void start(fs::path root, std::uint64_t min_bytes, std::vector<std::string> include_globs) {
+        cancel();
+        visited_.store(0, std::memory_order_relaxed);
+        last_post_.store(0, std::memory_order_relaxed);
+        std::promise<LargeFileResult> promise;
+        future_ = promise.get_future();
+        worker_ = std::jthread(
+            [this, root = std::move(root), min_bytes, include_globs = std::move(include_globs),
+             promise = std::move(promise)](std::stop_token stop) mutable {
+                try {
+                    LargeFileOptions options;
+                    options.filter.min_bytes = min_bytes;
+                    options.filter.max_results = 200;
+                    options.filter.include_globs = std::move(include_globs);
+                    options.stop = stop;
+                    options.on_progress = [this](std::uint64_t count) {
+                        visited_.store(count, std::memory_order_relaxed);
+                        maybe_post();
+                    };
+                    promise.set_value(preen::find_large_files(root, options));
+                } catch (...) {
+                    promise.set_exception(std::current_exception());
+                }
+                screen_.PostEvent(Event::Custom);
+            });
+    }
+
+    [[nodiscard]] bool pending() const { return future_.valid(); }
+
+    [[nodiscard]] bool ready() const {
+        return future_.valid() &&
+               future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+    }
+
+    [[nodiscard]] LargeFileResult take() { return future_.get(); }
+
+    [[nodiscard]] std::uint64_t visited() const {
+        return visited_.load(std::memory_order_relaxed);
+    }
+
+    void request_stop() {
+        if (worker_.joinable()) {
+            worker_.request_stop();
+        }
+    }
+
+    void cancel() {
+        if (worker_.joinable()) {
+            worker_.request_stop();
+            worker_.join();
+        }
+    }
+
+private:
+    void maybe_post() {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        auto last = last_post_.load(std::memory_order_relaxed);
+        if (now - last < 50'000'000) {
+            return;
+        }
+        if (last_post_.compare_exchange_strong(last, now)) {
+            screen_.PostEvent(Event::Custom);
+        }
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    std::future<LargeFileResult> future_;
+    std::jthread worker_;
+    std::atomic<std::uint64_t> visited_{0};
+    std::atomic<long long> last_post_{0};
+};
+
 class FileDetailsScreen final : public Screen {
 public:
     FileDetailsScreen(ftxui::ScreenInteractive& screen, fs::path path, fs::file_status status,
@@ -471,6 +557,244 @@ private:
     fs::path path_;
     fs::file_status status_;
     std::uint64_t allocated_;
+};
+
+class LargeFilesScreen final : public Screen {
+public:
+    LargeFilesScreen(ftxui::ScreenInteractive& screen, fs::path root)
+        : screen_(screen), root_(std::move(root)), job_(screen) {}
+
+    [[nodiscard]] bool can_open_help() const override { return !prompt_active_; }
+
+    void OnResume(bool) override {
+        if (!started_) {
+            started_ = true;
+            start_scan();
+            return;
+        }
+        if (job_.ready()) {
+            try {
+                result_ = job_.take();
+            } catch (const std::exception& error) {
+                result_ = {};
+                notice_ = error.what();
+            }
+            cursor_ = 0;
+        }
+    }
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (prompt_active_) {
+            return ftxui::vbox({
+                header_bar(trf("large.title", root_.native())),
+                footer_hint(tr("large.filter_prompt")),
+                ftxui::text(prompt_text_ + "▏") | ftxui::bold | ftxui::color(ftxui::Color::White),
+                ftxui::filler(),
+                footer_line(tr("vim.prompt.keys")),
+            });
+        }
+        if (height < 7) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(trf("large.title", root_.native())));
+        if (job_.pending()) {
+            lines.push_back(footer_hint(trf("large.progress", job_.visited())));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("vim.large.cancel_keys")));
+            return ftxui::vbox(std::move(lines));
+        }
+
+        if (issues_) {
+            lines.push_back(footer_hint(trf("large.issues_count", result_.issues.size())));
+            lines.push_back(blank_line());
+        } else {
+            lines.push_back(footer_hint(trf("large.summary", preen::format_bytes(min_bytes()),
+                                            result_.matched_files, result_.files.size())));
+            lines.push_back(footer_line(filter_.empty() ? tr("large.no_filter") :
+                                                          trf("large.filter", filter_),
+                                        ftxui::Color::Cyan));
+        }
+
+        const auto capacity = page_capacity(height, issues_ ? 4 : 5);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && cursor_ >= visible ? cursor_ + 1 - visible : 0;
+        const auto rows = row_count();
+        std::vector<Element> row_elements;
+        for (std::size_t row = first; row < rows && row - first < visible; ++row) {
+            if (issues_) {
+                const auto& issue = result_.issues[row];
+                row_elements.push_back(text_row(issue.path.native() + "  (" + issue.error.message() + ")",
+                                                row == cursor_, ftxui::Color::RedLight));
+            } else {
+                const auto& file = result_.files[row];
+                row_elements.push_back(list_row("", preen::ui::size_column(file.allocated_bytes),
+                                                file.relative_path.native(), row == cursor_));
+            }
+        }
+        if (rows == 0 && !issues_) {
+            lines.push_back(footer_notice(trf("large.no_files", preen::format_bytes(min_bytes()))));
+        }
+        lines.push_back(flex_rows(std::move(row_elements)));
+        if (issues_) {
+            lines.push_back(footer_line(tr("vim.large.issue_keys")));
+        } else {
+            lines.push_back(!notice_.empty() ? footer_notice(notice_) :
+                            footer_line(tr("vim.large.keys")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            if (job_.ready()) {
+                try {
+                    result_ = job_.take();
+                } catch (const std::exception& error) {
+                    result_ = {};
+                    notice_ = error.what();
+                }
+                cursor_ = 0;
+            }
+            return {};
+        }
+        if (prompt_active_) {
+            if (event == Event::Escape) {
+                prompt_active_ = false;
+                prompt_text_.clear();
+            } else if (event == Event::Return) {
+                prompt_active_ = false;
+                filter_ = prompt_text_;
+                prompt_text_.clear();
+                start_scan();
+            } else if (event == Event::Backspace) {
+                erase_last_utf8(prompt_text_);
+            } else if (event.is_character() && prompt_text_.size() < 240) {
+                prompt_text_ += event.character();
+            }
+            return {};
+        }
+        if (job_.pending()) {
+            if (event == Event::Escape) {
+                job_.request_stop();
+            } else if (is_char(event, "q")) {
+                return Transition::pop(false);
+            }
+            return {};
+        }
+        if (is_char(event, "q") || is_char(event, "h") || event == Event::Escape) {
+            return Transition::pop(false);
+        }
+
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(cursor_, static_cast<int>(row_count()),
+                             page_capacity(view_size(screen_).height, issues_ ? 4 : 5), motion);
+            }
+            return {};
+        }
+        if (is_char(event, "[")) {
+            if (threshold_ > 0) {
+                --threshold_;
+                start_scan();
+            }
+        } else if (is_char(event, "]")) {
+            if (threshold_ + 1 < thresholds.size()) {
+                ++threshold_;
+                start_scan();
+            }
+        } else if (is_char(event, "/") && !issues_) {
+            vim_.reset();
+            prompt_active_ = true;
+            prompt_text_ = filter_;
+        } else if (is_char(event, "e")) {
+            if (issues_) {
+                issues_ = false;
+            } else if (!result_.issues.empty()) {
+                issues_ = true;
+            } else {
+                notice_ = tr("large.no_issues");
+            }
+            cursor_ = 0;
+        } else if (is_char(event, "r")) {
+            start_scan();
+        } else if ((event == Event::Return || is_char(event, "l")) && !issues_ &&
+                   !result_.files.empty()) {
+            const auto& file = result_.files[cursor_];
+            std::error_code error;
+            const auto status = fs::symlink_status(file.path, error);
+            if (error) {
+                notice_ = tr("scan.open_failed");
+            } else {
+                return Transition::push(std::make_unique<FileDetailsScreen>(
+                    screen_, file.path, status, file.allocated_bytes));
+            }
+        }
+        return {};
+    }
+
+private:
+    static constexpr std::array<std::uint64_t, 8> thresholds = {
+        16, 32, 64, 128, 256, 512, 1024, 4096,
+    };
+
+    [[nodiscard]] std::uint64_t min_bytes() const {
+        return thresholds[threshold_] * 1024ULL * 1024ULL;
+    }
+
+    [[nodiscard]] std::size_t row_count() const {
+        return issues_ ? result_.issues.size() : result_.files.size();
+    }
+
+    static std::vector<std::string> include_globs(const std::string& text) {
+        if (text.empty()) {
+            return {};
+        }
+        if (text.find('*') != std::string::npos || text.find('?') != std::string::npos) {
+            return {text};
+        }
+        return {"*" + text + "*"};
+    }
+
+    void start_scan() {
+        result_ = {};
+        cursor_ = 0;
+        issues_ = false;
+        notice_.clear();
+        job_.start(root_, min_bytes(), include_globs(filter_));
+    }
+
+    static void erase_last_utf8(std::string& text) {
+        if (text.empty()) {
+            return;
+        }
+        std::size_t position = text.size() - 1;
+        while (position > 0 && (static_cast<unsigned char>(text[position]) & 0xC0) == 0x80) {
+            --position;
+        }
+        text.erase(position);
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    fs::path root_;
+    LargeFileJob job_;
+    LargeFileResult result_;
+    std::size_t cursor_ = 0;
+    std::size_t threshold_ = 2;
+    std::string filter_;
+    std::string notice_;
+    bool issues_ = false;
+    bool started_ = false;
+    bool prompt_active_ = false;
+    std::string prompt_text_;
+    VimState vim_;
 };
 
 class CacheCleanupScreen final : public Screen {
@@ -1807,7 +2131,17 @@ public:
             std::vector<Element> row_elements;
             {
                 const std::lock_guard lock(mutex_);
-                for (std::size_t i = first; i < sources_.size() && i - first < visible; ++i) {
+                for (std::size_t i = first; i < row_count() && i - first < visible; ++i) {
+                    if (i == sources_.size()) {
+                        // Keep the usage column empty but reserve its width so
+                        // the category text lines up with the storage rows.
+                        row_elements.push_back(list_row("● ", std::string(10, ' '),
+                                                        std::string(tr("source.large_files")) + "  " +
+                                                            home_directory().native(),
+                                                        i == current_, ftxui::Color::White,
+                                                        ftxui::Color::Yellow));
+                        continue;
+                    }
                     std::string marker;
                     std::string size_text;
                     std::string text;
@@ -1861,7 +2195,7 @@ public:
         auto motion = vim_.feed(event);
         if (motion.handled) {
             if (motion.kind != VimState::Kind::none) {
-                apply_motion(current_, static_cast<int>(sources_.size()), 1, motion);
+                apply_motion(current_, static_cast<int>(row_count()), 1, motion);
             }
             return {};
         }
@@ -1871,6 +2205,10 @@ public:
             return {};
         }
         if (event == Event::Return || is_char(event, "l")) {
+            if (current_ == sources_.size()) {
+                return Transition::push(std::make_unique<LargeFilesScreen>(screen_,
+                                                                           home_directory()));
+            }
             if (sources_.empty()) {
                 return {};
             }
@@ -1893,6 +2231,8 @@ private:
         bool partial;
         bool missing;
     };
+
+    [[nodiscard]] std::size_t row_count() const { return sources_.size() + 1; }
 
     void start_scan() {
         stop_scan(true);

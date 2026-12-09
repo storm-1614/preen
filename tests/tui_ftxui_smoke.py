@@ -108,7 +108,7 @@ def help_prompt(binary, root):
     master, process = open_terminal([binary], environment)
     try:
         expect_output(master, b"Home trash")
-        os.write(master, b"jjjjjjjj\r")
+        os.write(master, b"j" * 64 + b"k\r")
         expect_output(master, b"Newest deletions first")
         os.write(master, b"/")
         expect_output(master, b"Search file name or original path")
@@ -337,7 +337,7 @@ def trash(binary, root):
     )
     try:
         expect_output(master, b"Home trash")
-        os.write(master, b"jjjjjjjj\r")
+        os.write(master, b"j" * 64 + b"k\r")
         expect_output(master, b"Newest deletions first")
         os.write(master, b"D")
         expect_output(master, b"Deleted at least how many days ago?")

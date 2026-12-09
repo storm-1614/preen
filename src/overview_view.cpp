@@ -1,6 +1,7 @@
 #include "terminal_view.hpp"
 #include "preen/scan.hpp"
 
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 
@@ -10,7 +11,7 @@ std::string_view source_label(DiskCategory category) {
     return ui::source_label(category);
 }
 
-std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> sources) {
+std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sources) {
     struct Usage {
         std::uint64_t bytes;
         bool partial;
@@ -33,6 +34,13 @@ std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> source
         }
     });
 
+    const auto home = [] {
+        if (const auto* value = std::getenv("HOME"); value != nullptr) {
+            return std::filesystem::path(value);
+        }
+        return std::filesystem::path(".");
+    }();
+    const auto rows = sources.size() + 1;  // Storage sources plus the large-file finder.
     std::size_t current = 0;
     for (;;) {
         int height, width;
@@ -44,26 +52,30 @@ std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> source
             const auto visible = static_cast<std::size_t>(height - 4);
             const auto first = current >= visible ? current + 1 - visible : 0;
             const std::lock_guard lock(usage_mutex);
-            for (std::size_t i = first; i < sources.size() && i - first < visible; ++i) {
+            for (std::size_t i = first; i < rows && i - first < visible; ++i) {
                 std::string line;
-                if (!usage[i]) {
-                    if (scan.get_stop_token().stop_requested()) {
-                        line = tr("overview.not_scanned");
-                    } else {
-                        line = i == active_source ? tr("overview.scanning") : tr("overview.waiting");
-                    }
-                } else if (usage[i]->missing) {
-                    line = tr("overview.not_found");
+                if (i == sources.size()) {
+                    line = std::string(10, ' ') + "  " + tr("source.large_files") + "  " + home.native();
                 } else {
-                    line = size_column(usage[i]->bytes);
-                    if (usage[i]->partial) {
-                        line += " *";
+                    if (!usage[i]) {
+                        if (scan.get_stop_token().stop_requested()) {
+                            line = tr("overview.not_scanned");
+                        } else {
+                            line = i == active_source ? tr("overview.scanning") : tr("overview.waiting");
+                        }
+                    } else if (usage[i]->missing) {
+                        line = tr("overview.not_found");
+                    } else {
+                        line = size_column(usage[i]->bytes);
+                        if (usage[i]->partial) {
+                            line += " *";
+                        }
                     }
+                    line += "  ";
+                    line += source_label(sources[i].category);
+                    line += "  ";
+                    line += sources[i].root.native();
                 }
-                line += "  ";
-                line += source_label(sources[i].category);
-                line += "  ";
-                line += sources[i].root.native();
                 draw_line(2 + static_cast<int>(i - first), width, line, i == current);
             }
             draw_line(height - 2, width, tr("overview.note"));
@@ -85,15 +97,18 @@ std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> source
             break;
         case KEY_DOWN:
         case 'j':
-            if (current + 1 < sources.size()) {
+            if (current + 1 < rows) {
                 ++current;
             }
             break;
         case KEY_ENTER:
         case '\r':
         case '\n':
+            if (current == sources.size()) {
+                return OverviewChoice{OverviewChoice::Kind::large_files, 0};
+            }
             if (!sources.empty()) {
-                return current;
+                return OverviewChoice{OverviewChoice::Kind::source, current};
             }
             break;
         }

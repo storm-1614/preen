@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as directory:
         os.close(slave)
         try:
             expect_output(master, b"Home trash")
-            os.write(master, b"jjjjjjjj\r")
+            os.write(master, b"j" * 64 + b"k\r")
             expect_output(master, b"Newest deletions first")
             os.write(master, b"D")
             expect_output(master, b"Deleted at least how many days ago?")

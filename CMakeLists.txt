@@ -9,6 +9,7 @@ find_package(tomlplusplus CONFIG REQUIRED)
 
 add_library(preen_core
     src/scan.cpp
+    src/large_files.cpp
     src/cache_cleanup.cpp
     src/pacman_cleanup.cpp
     src/journal_cleanup.cpp
@@ -35,7 +36,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/journal_view.cpp src/overview_view.cpp src/trash_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/journal_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -74,6 +75,12 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS tree hardlinks sparse symlinks permission searchable_parent progress cancellation missing)
         add_test(NAME scan_${test_name} COMMAND scan_test ${test_name})
         set_tests_properties(scan_${test_name} PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+    endforeach()
+    add_executable(large_files_test tests/large_files_test.cpp)
+    target_link_libraries(large_files_test PRIVATE preen_core)
+    foreach(test_name IN ITEMS ranking filters limit symlinks sparse cancellation missing)
+        add_test(NAME large_files_${test_name} COMMAND large_files_test ${test_name})
+        set_tests_properties(large_files_${test_name} PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     endforeach()
     add_executable(thumbnail_test tests/thumbnail_test.cpp)
     target_link_libraries(thumbnail_test PRIVATE preen_core)
@@ -116,6 +123,12 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> english)
         add_test(NAME tui_language_fallback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> language_fallback)
+        add_test(NAME tui_large_files_ncurses COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/large_files_smoke.py $<TARGET_FILE:preen> ncurses)
+        if(PREEN_FTXUI)
+            add_test(NAME tui_large_files_ftxui COMMAND ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/large_files_smoke.py $<TARGET_FILE:preen> ftxui)
+        endif()
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)

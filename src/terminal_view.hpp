@@ -57,9 +57,18 @@ inline void draw_line(int row, int width, std::string_view text, bool selected =
 }
 
 [[nodiscard]] std::string_view source_label(DiskCategory category);
-[[nodiscard]] std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> sources);
+
+struct OverviewChoice {
+    enum class Kind { source, large_files, quit };
+    Kind kind = Kind::quit;
+    std::size_t source = 0;
+};
+
+[[nodiscard]] std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sources);
 void show_file_details(const std::filesystem::path& path, const std::filesystem::file_status& status,
                        std::uint64_t allocated);
+
+void show_large_files(const std::filesystem::path& root);
 
 [[nodiscard]] bool show_user_cache_cleanup(const std::filesystem::path& cache_home,
                                            const std::filesystem::path& focus, bool select_focus);
