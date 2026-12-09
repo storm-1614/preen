@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <future>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,6 +24,8 @@ constexpr std::array<std::uint64_t, 8> thresholds = {
 constexpr std::size_t default_threshold = 2;
 constexpr std::size_t max_results = 200;
 
+enum class Page { list, issues, confirm, report };
+
 std::vector<std::string> include_globs(const std::string& text) {
     if (text.empty()) {
         return {};
@@ -31,6 +34,18 @@ std::vector<std::string> include_globs(const std::string& text) {
         return {text};
     }
     return {"*" + text + "*"};
+}
+
+const char* outcome_label(LargeFileTrashState state) {
+    switch (state) {
+    case LargeFileTrashState::moved:
+        return "large.moved";
+    case LargeFileTrashState::skipped:
+        return "cleanup.skipped";
+    case LargeFileTrashState::failed:
+        return "cleanup.failed";
+    }
+    return "";
 }
 
 std::optional<std::string> prompt(const std::string& label, int row, int width) {
@@ -66,7 +81,10 @@ void show_large_files(const fs::path& root) {
     std::size_t threshold = default_threshold;
     std::string filter;
     std::size_t selection = 0;
-    bool issues_visible = false;
+    Page page = Page::list;
+    std::set<std::size_t> selected;
+    std::vector<std::size_t> pending;
+    std::optional<LargeFileTrashResult> report;
     std::string notice;
 
     const auto scanning = [&] { return future.valid(); };
@@ -83,6 +101,8 @@ void show_large_files(const fs::path& root) {
                 worker.join();
             }
             selection = 0;
+            selected.clear();
+            page = Page::list;
         }
     };
     const auto start = [&] {
@@ -93,7 +113,10 @@ void show_large_files(const fs::path& root) {
         result = {};
         future = {};
         selection = 0;
-        issues_visible = false;
+        selected.clear();
+        pending.clear();
+        report.reset();
+        page = Page::list;
         notice.clear();
         visited.store(0, std::memory_order_relaxed);
         const auto min_bytes = thresholds[threshold] * 1024ULL * 1024ULL;
@@ -112,6 +135,16 @@ void show_large_files(const fs::path& root) {
             });
         future = task.get_future();
         worker = std::jthread(std::move(task));
+    };
+
+    const auto toggle_all = [&] {
+        if (selected.size() == result.files.size()) {
+            selected.clear();
+            return;
+        }
+        for (std::size_t index = 0; index < result.files.size(); ++index) {
+            selected.insert(index);
+        }
     };
 
     start();
@@ -135,34 +168,87 @@ void show_large_files(const fs::path& root) {
             draw_line(1, width, trf("large.progress", visited.load(std::memory_order_relaxed)));
             draw_line(height - 1, width, tr("large.cancel_keys"));
         } else {
-            draw_line(1, width, trf("large.summary", format_bytes(thresholds[threshold] * 1024ULL * 1024ULL),
-                                   result.matched_files, result.files.size()));
-            const auto filter_text = filter.empty() ? tr("large.no_filter") : trf("large.filter", filter);
-            draw_line(2, width, filter_text);
-            const auto rows = issues_visible ? result.issues.size() : result.files.size();
-            if (rows == 0 && !issues_visible) {
-                draw_line(3, width, trf("large.no_files",
-                                        format_bytes(thresholds[threshold] * 1024ULL * 1024ULL)));
+            std::size_t rows = 0;
+            if (page == Page::list) {
+                draw_line(1, width, trf("large.summary",
+                                        format_bytes(thresholds[threshold] * 1024ULL * 1024ULL),
+                                        result.matched_files, result.files.size()));
+                draw_line(2, width, filter.empty() ? tr("large.no_filter") :
+                                                      trf("large.filter", filter));
+                rows = result.files.size();
+            } else if (page == Page::issues) {
+                draw_line(1, width, trf("large.issues_count", result.issues.size()));
+                rows = result.issues.size();
+            } else if (page == Page::confirm) {
+                std::uint64_t total = 0;
+                for (const auto index : pending) {
+                    total += result.files[index].allocated_bytes;
+                }
+                draw_line(1, width, trf("large.confirm_summary", pending.size(), format_bytes(total)));
+                rows = pending.size();
+            } else if (page == Page::report && report) {
+                std::size_t moved = 0;
+                for (const auto& outcome : report->outcomes) {
+                    if (outcome.state == LargeFileTrashState::moved) {
+                        ++moved;
+                    }
+                }
+                draw_line(1, width, trf("large.result", moved, report->outcomes.size(),
+                                        format_bytes(report->moved_bytes)));
+                rows = report->outcomes.size();
             }
-            const auto capacity = static_cast<std::size_t>(height - 5);
+
+            const auto capacity = static_cast<std::size_t>(height - (page == Page::list ? 5 : 4));
             const auto first = selection >= capacity ? selection + 1 - capacity : 0;
             for (std::size_t index = first; index < rows && index - first < capacity; ++index) {
                 std::string line;
-                if (issues_visible) {
+                if (page == Page::list) {
+                    const auto& file = result.files[index];
+                    line = std::string(selected.contains(index) ? "[x] " : "[ ] ") +
+                           size_column(file.allocated_bytes) + "  " + file.relative_path.native();
+                } else if (page == Page::issues) {
                     const auto& issue = result.issues[index];
                     line = issue.path.native() + "  (" + issue.error.message() + ")";
-                } else {
-                    const auto& file = result.files[index];
+                } else if (page == Page::confirm) {
+                    const auto& file = result.files[pending[index]];
                     line = size_column(file.allocated_bytes) + "  " + file.relative_path.native();
+                } else if (page == Page::report && report) {
+                    const auto& outcome = report->outcomes[index];
+                    line = std::string(tr(outcome_label(outcome.state))) + "  " + outcome.path.native();
+                    if (outcome.error) {
+                        line += "  (" + outcome.error.message() + ")";
+                    }
                 }
                 draw_line(3 + static_cast<int>(index - first), width, line, index == selection);
             }
-            if (issues_visible) {
-                draw_line(height - 1, width, tr("large.issue_keys"));
-            } else {
-                draw_line(height - 2, width, notice.empty() ? trf("large.issues_count",
-                                                                  result.issues.size()) : notice);
+            if (page == Page::list && rows == 0) {
+                draw_line(3, width, trf("large.no_files",
+                                        format_bytes(thresholds[threshold] * 1024ULL * 1024ULL)));
+            }
+
+            if (page == Page::list) {
+                const auto selected_total = [&] {
+                    std::uint64_t bytes = 0;
+                    for (const auto index : selected) {
+                        if (index < result.files.size()) {
+                            bytes += result.files[index].allocated_bytes;
+                        }
+                    }
+                    return bytes;
+                }();
+                draw_line(height - 2, width, notice.empty()
+                              ? (selected.empty()
+                                     ? trf("large.issues_count", result.issues.size())
+                                     : trf("large.selected", selected.size(),
+                                           format_bytes(selected_total)))
+                              : notice);
                 draw_line(height - 1, width, tr("large.keys"));
+            } else if (page == Page::issues) {
+                draw_line(height - 1, width, tr("large.issue_keys"));
+            } else if (page == Page::confirm) {
+                draw_line(height - 1, width, tr("large.confirm_keys"));
+            } else {
+                draw_line(height - 1, width, tr("large.back_keys"));
             }
         }
         refresh();
@@ -171,23 +257,28 @@ void show_large_files(const fs::path& root) {
         if (key == 'q') {
             return;
         }
-        if (key == 27) {
+        if (key == 27 || key == 'h') {
             if (scanning()) {
                 if (worker.joinable()) {
                     worker.request_stop();
                 }
-            } else if (issues_visible) {
-                issues_visible = false;
-                selection = 0;
-            } else {
+            } else if (page == Page::list) {
                 return;
+            } else if (page == Page::report) {
+                start();
+            } else {
+                page = Page::list;
+                selection = 0;
             }
             continue;
         }
         if (scanning()) {
             continue;
         }
-        const auto rows = issues_visible ? result.issues.size() : result.files.size();
+        const auto rows = page == Page::issues ? result.issues.size() :
+                          page == Page::confirm ? pending.size() :
+                          page == Page::report ? (report ? report->outcomes.size() : 0) :
+                                                 result.files.size();
         if (key == KEY_UP || key == 'k') {
             if (selection > 0) {
                 --selection;
@@ -196,15 +287,51 @@ void show_large_files(const fs::path& root) {
             if (selection + 1 < rows) {
                 ++selection;
             }
+        } else if (page == Page::confirm) {
+            if (key == 'y') {
+                std::vector<LargeFile> files;
+                files.reserve(pending.size());
+                for (const auto index : pending) {
+                    if (index < result.files.size()) {
+                        files.push_back(result.files[index]);
+                    }
+                }
+                report = trash_large_files(root, files);
+                selected.clear();
+                pending.clear();
+                page = Page::report;
+                selection = 0;
+            }
+        } else if (page == Page::report) {
+            // Handled by h/Esc above.
+        } else if (page == Page::issues) {
+            if (key == 'e') {
+                page = Page::list;
+                selection = 0;
+            }
+        } else if (key == ' ') {
+            if (!result.files.empty()) {
+                if (selected.erase(selection) == 0) {
+                    selected.insert(selection);
+                }
+            }
+        } else if (key == 'a') {
+            toggle_all();
+        } else if (key == 'd') {
+            if (selected.empty()) {
+                notice = tr("large.no_selection");
+            } else {
+                pending.assign(selected.begin(), selected.end());
+                page = Page::confirm;
+                selection = 0;
+            }
         } else if (key == 'e') {
-            if (issues_visible) {
-                issues_visible = false;
-            } else if (!result.issues.empty()) {
-                issues_visible = true;
+            if (!result.issues.empty()) {
+                page = Page::issues;
+                selection = 0;
             } else {
                 notice = tr("large.no_issues");
             }
-            selection = 0;
         } else if (key == 'r') {
             start();
         } else if (key == '[') {
@@ -217,14 +344,14 @@ void show_large_files(const fs::path& root) {
                 ++threshold;
                 start();
             }
-        } else if (key == '/' && !issues_visible) {
+        } else if (key == '/') {
             const auto value = prompt(tr("large.filter_prompt"), height - 2, width);
             if (value) {
                 filter = *value;
                 start();
             }
         } else if ((key == KEY_ENTER || key == '\r' || key == '\n' || key == 'l') &&
-                   !issues_visible && !result.files.empty()) {
+                   !result.files.empty()) {
             const auto& file = result.files[selection];
             std::error_code error;
             const auto status = fs::symlink_status(file.path, error);

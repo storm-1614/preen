@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -18,6 +19,13 @@ struct LargeFile {
     std::filesystem::path path;
     std::filesystem::path relative_path;
     std::uint64_t allocated_bytes = 0;
+    // Identity captured during the scan, used to recheck a file before
+    // deletion.
+    std::uintmax_t device = 0;
+    std::uintmax_t inode = 0;
+    std::int64_t size = 0;
+    std::int64_t modified_seconds = 0;
+    std::int64_t modified_nanoseconds = 0;
 };
 
 struct LargeFileFilter {
@@ -50,5 +58,28 @@ struct LargeFileResult {
 // scan never follows symbolic links and stays on the root device.
 [[nodiscard]] LargeFileResult find_large_files(const std::filesystem::path& root,
                                                const LargeFileOptions& options = {});
+
+enum class LargeFileTrashState { moved, skipped, failed };
+
+struct LargeFileTrashOutcome {
+    std::filesystem::path path;
+    LargeFileTrashState state;
+    std::error_code error;
+    std::filesystem::path trashed_path;
+};
+
+struct LargeFileTrashResult {
+    std::vector<LargeFileTrashOutcome> outcomes;
+    // Allocated bytes now held by the trash, not space freed from disk.
+    std::uint64_t moved_bytes = 0;
+};
+
+// Moves regular files into the FreeDesktop trash using renameat2(RENAME_NOREPLACE)
+// and a matching .trashinfo file. The default trash root is
+// $XDG_DATA_HOME/Trash (or ~/.local/share/Trash). Cross-device moves fail with
+// EXDEV rather than copying huge files.
+[[nodiscard]] LargeFileTrashResult trash_large_files(
+    const std::filesystem::path& root, std::span<const LargeFile> files,
+    const std::filesystem::path& trash_root = {});
 
 }  // namespace preen

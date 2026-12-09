@@ -1,4 +1,5 @@
 #include "preen/large_files.hpp"
+#include "preen/trash.hpp"
 
 #include <cstdlib>
 #include <fcntl.h>
@@ -162,6 +163,80 @@ void test_cancellation(const fs::path& root) {
             "cancellation should keep the entry already visited");
 }
 
+void test_trash(const fs::path& root) {
+    TempDirectory outside;
+    const auto trash_root = outside.path / "Trash";
+    fs::create_directory(trash_root);
+    const auto path = root / "trash-me";
+    write_bytes(path, 8192);
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    const auto result = find_large_files(root, options);
+    require(result.files.size() == 1, "expected one file to move to trash");
+    const auto expected_bytes = allocated(path);
+
+    const auto moved = preen::trash_large_files(root, result.files, trash_root);
+    require(moved.outcomes.size() == 1 &&
+                moved.outcomes[0].state == preen::LargeFileTrashState::moved &&
+                moved.moved_bytes == expected_bytes,
+            "trash move should report the moved file and its bytes");
+    require(!fs::exists(path), "trashed file should leave its original path");
+    require(fs::exists(trash_root / "files" / "trash-me") &&
+                fs::exists(trash_root / "info" / "trash-me.trashinfo"),
+            "trash move should preserve payload and metadata");
+
+    const auto plan = preen::preview_trash(trash_root);
+    require(plan.issues().empty() && plan.items().size() == 1 &&
+                plan.items()[0].original == path,
+            "trash metadata should restore the original path");
+    const auto restored = preen::apply_trash(plan, preen::TrashAction::restore,
+                                             std::array<std::size_t, 1>{0});
+    require(restored.size() == 1 && !restored[0].error && fs::exists(path),
+            "the existing trash manager should be able to restore the large file");
+}
+
+void test_trash_changed(const fs::path& root) {
+    TempDirectory outside;
+    const auto trash_root = outside.path / "Trash";
+    fs::create_directory(trash_root);
+    const auto path = root / "changed";
+    write_bytes(path, 8192);
+    LargeFileOptions options;
+    options.filter.min_bytes = 1;
+    const auto result = find_large_files(root, options);
+    write_bytes(path, 16384);
+
+    const auto moved = preen::trash_large_files(root, result.files, trash_root);
+    require(moved.outcomes.size() == 1 &&
+                moved.outcomes[0].state == preen::LargeFileTrashState::skipped,
+            "a changed file must be skipped by the trash move");
+    require(fs::exists(path) && fs::is_empty(trash_root / "files"),
+            "a skipped file must stay in place and not enter the trash");
+}
+
+void test_trash_safety(const fs::path& root) {
+    TempDirectory outside;
+    const auto trash_root = outside.path / "Trash";
+    fs::create_directory(trash_root);
+    write_bytes(outside.path / "target", 8192);
+    fs::create_directory(root / "dir");
+    fs::create_symlink(outside.path / "target", root / "link");
+
+    std::vector<preen::LargeFile> candidates;
+    candidates.push_back({root / "link", "link", 8192});
+    candidates.push_back({root / "dir", "dir", 0});
+    candidates.push_back({root / ".." / "outside", "../outside", 8192});
+    const auto moved = preen::trash_large_files(root, candidates, trash_root);
+    require(moved.outcomes.size() == 3, "expected one outcome per candidate");
+    require(moved.outcomes[0].state == preen::LargeFileTrashState::skipped &&
+                moved.outcomes[1].state == preen::LargeFileTrashState::skipped &&
+                moved.outcomes[2].state == preen::LargeFileTrashState::failed,
+            "symlinks, directories, and paths outside the root must be rejected");
+    require(fs::exists(outside.path / "target") && fs::exists(root / "dir") &&
+                fs::is_symlink(root / "link") && fs::is_empty(trash_root / "files"),
+            "rejected trash moves must leave both source and trash untouched");
+}
+
 void test_missing(const fs::path& root) {
     const auto missing = root / "missing";
     const auto result = find_large_files(missing);
@@ -190,6 +265,12 @@ int main(int argc, char** argv) {
             test_sparse(root.path);
         } else if (name == "cancellation") {
             test_cancellation(root.path);
+        } else if (name == "trash") {
+            test_trash(root.path);
+        } else if (name == "trash_changed") {
+            test_trash_changed(root.path);
+        } else if (name == "trash_safety") {
+            test_trash_safety(root.path);
         } else if (name == "missing") {
             test_missing(root.path);
         } else {

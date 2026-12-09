@@ -15,7 +15,10 @@ def run(binary, frontend):
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory) / "home"
         home.mkdir()
-        (home / "large-file.bin").write_bytes(b"x" * (20 * 1024 * 1024))
+        delete_me = home / "delete-me.bin"
+        keep_me = home / "keep-me.bin"
+        delete_me.write_bytes(b"x" * (24 * 1024 * 1024))
+        keep_me.write_bytes(b"y" * (20 * 1024 * 1024))
         (home / "small.txt").write_text("small")
         environment = {
             **os.environ,
@@ -48,15 +51,15 @@ def run(binary, frontend):
             os.write(master, b"[")
             # The 20 MiB file only appears after lowering the threshold to
             # 16 MiB. The row may share a read chunk with the summary line.
-            expect_output(master, b"large-file.bin")
+            expect_output(master, b"delete-me.bin")
             os.write(master, b"/")
             expect_output(master, "路径筛选".encode())
             os.write(master, b"*.bin\r")
-            expect_output(master, b"large-file.bin")
+            expect_output(master, b"delete-me.bin")
             os.write(master, b"\r")
             expect_output(master, "文件详情".encode())
             os.write(master, b"h")
-            expect_output(master, b"large-file.bin")
+            expect_output(master, b"delete-me.bin")
             os.write(master, b"q")
             expect_output(master, "理羽".encode())
             os.write(master, b"q")

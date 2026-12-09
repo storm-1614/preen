@@ -748,6 +748,8 @@ public:
                 result_ = {};
                 notice_ = error.what();
             }
+            selected_.clear();
+            page_ = Page::list;
             cursor_ = 0;
         }
     }
@@ -780,42 +782,96 @@ public:
             return ftxui::vbox(std::move(lines));
         }
 
-        if (issues_) {
-            lines.push_back(footer_hint(trf("large.issues_count", result_.issues.size())));
-            lines.push_back(blank_line());
-        } else {
+        if (page_ == Page::list) {
             lines.push_back(footer_hint(trf("large.summary", preen::format_bytes(min_bytes()),
                                             result_.matched_files, result_.files.size())));
             lines.push_back(footer_line(filter_.empty() ? tr("large.no_filter") :
                                                           trf("large.filter", filter_),
                                         ftxui::Color::Cyan));
+        } else if (page_ == Page::issues) {
+            lines.push_back(footer_hint(trf("large.issues_count", result_.issues.size())));
+            lines.push_back(blank_line());
+        } else if (page_ == Page::confirm) {
+            std::uint64_t total = 0;
+            for (const auto index : pending_) {
+                total += result_.files[index].allocated_bytes;
+            }
+            lines.push_back(footer_hint(trf("large.confirm_summary", pending_.size(),
+                                            preen::format_bytes(total))));
+            lines.push_back(blank_line());
+        } else {
+            std::size_t removed = 0;
+            if (report_) {
+                removed = std::ranges::count_if(report_->outcomes, [](const auto& outcome) {
+                    return outcome.state == LargeFileTrashState::moved;
+                });
+            }
+            lines.push_back(footer_hint(trf("large.result", removed,
+                                            report_ ? report_->outcomes.size() : 0,
+                                            preen::format_bytes(report_ ? report_->moved_bytes : 0))));
+            lines.push_back(blank_line());
         }
 
-        const auto capacity = page_capacity(height, issues_ ? 4 : 5);
+        const auto capacity = page_capacity(height, page_ == Page::list ? 5 : 4);
         const auto visible = static_cast<std::size_t>(capacity);
         const auto first = visible != 0 && cursor_ >= visible ? cursor_ + 1 - visible : 0;
         const auto rows = row_count();
         std::vector<Element> row_elements;
         for (std::size_t row = first; row < rows && row - first < visible; ++row) {
-            if (issues_) {
+            if (page_ == Page::list) {
+                const auto& file = result_.files[row];
+                row_elements.push_back(list_row(selected_.contains(row) ? "[x] " : "[ ] ",
+                                                preen::ui::size_column(file.allocated_bytes),
+                                                file.relative_path.native(), row == cursor_,
+                                                ftxui::Color::White,
+                                                selected_.contains(row) ? ftxui::Color::Green :
+                                                                          ftxui::Color::GrayDark));
+            } else if (page_ == Page::issues) {
                 const auto& issue = result_.issues[row];
                 row_elements.push_back(text_row(issue.path.native() + "  (" + issue.error.message() + ")",
                                                 row == cursor_, ftxui::Color::RedLight));
-            } else {
-                const auto& file = result_.files[row];
+            } else if (page_ == Page::confirm) {
+                const auto& file = result_.files[pending_[row]];
                 row_elements.push_back(list_row("", preen::ui::size_column(file.allocated_bytes),
                                                 file.relative_path.native(), row == cursor_));
+            } else if (report_) {
+                const auto& outcome = report_->outcomes[row];
+                const auto color = outcome.state == LargeFileTrashState::moved
+                                       ? ftxui::Color::GreenLight
+                                       : outcome.state == LargeFileTrashState::skipped
+                                             ? ftxui::Color::YellowLight
+                                             : ftxui::Color::RedLight;
+                std::string line = std::string(tr(delete_label(outcome.state))) + "  " +
+                                   outcome.path.native();
+                if (outcome.error) {
+                    line += "  (" + outcome.error.message() + ")";
+                }
+                row_elements.push_back(text_row(std::move(line), row == cursor_, color));
             }
         }
-        if (rows == 0 && !issues_) {
+        if (rows == 0 && page_ == Page::list) {
             lines.push_back(footer_notice(trf("large.no_files", preen::format_bytes(min_bytes()))));
         }
         lines.push_back(flex_rows(std::move(row_elements)));
-        if (issues_) {
-            lines.push_back(footer_line(tr("vim.large.issue_keys")));
-        } else {
+        if (page_ == Page::list) {
+            std::uint64_t total = 0;
+            for (const auto index : selected_) {
+                if (index < result_.files.size()) {
+                    total += result_.files[index].allocated_bytes;
+                }
+            }
             lines.push_back(!notice_.empty() ? footer_notice(notice_) :
-                            footer_line(tr("vim.large.keys")));
+                            footer_hint(selected_.empty()
+                                            ? trf("large.issues_count", result_.issues.size())
+                                            : trf("large.selected", selected_.size(),
+                                                  preen::format_bytes(total))));
+            lines.push_back(footer_line(tr("vim.large.keys")));
+        } else if (page_ == Page::issues) {
+            lines.push_back(footer_line(tr("vim.large.issue_keys")));
+        } else if (page_ == Page::confirm) {
+            lines.push_back(action_bar(tr("large.confirm_keys"), size.width));
+        } else {
+            lines.push_back(footer_line(tr("vim.large.back_keys")));
         }
         return ftxui::vbox(std::move(lines));
     }
@@ -829,6 +885,8 @@ public:
                     result_ = {};
                     notice_ = error.what();
                 }
+                selected_.clear();
+                page_ = Page::list;
                 cursor_ = 0;
             }
             return {};
@@ -857,19 +915,90 @@ public:
             }
             return {};
         }
-        if (is_char(event, "q") || is_char(event, "h") || event == Event::Escape) {
+        if (is_char(event, "q")) {
             return Transition::pop(false);
+        }
+        if (is_char(event, "h") || event == Event::Escape) {
+            if (page_ == Page::list) {
+                return Transition::pop(false);
+            }
+            if (page_ == Page::report) {
+                start_scan();
+            } else {
+                page_ = Page::list;
+                cursor_ = 0;
+            }
+            return {};
         }
 
         auto motion = vim_.feed(event);
         if (motion.handled) {
             if (motion.kind != VimState::Kind::none) {
                 apply_motion(cursor_, static_cast<int>(row_count()),
-                             page_capacity(view_size(screen_).height, issues_ ? 4 : 5), motion);
+                             page_capacity(view_size(screen_).height, page_ == Page::list ? 5 : 4),
+                             motion);
             }
             return {};
         }
-        if (is_char(event, "[")) {
+        if (page_ == Page::confirm) {
+            if (is_char(event, "y")) {
+                std::vector<LargeFile> files;
+                files.reserve(pending_.size());
+                for (const auto index : pending_) {
+                    if (index < result_.files.size()) {
+                        files.push_back(result_.files[index]);
+                    }
+                }
+                report_ = preen::trash_large_files(root_, files);
+                selected_.clear();
+                pending_.clear();
+                page_ = Page::report;
+                cursor_ = 0;
+            }
+            return {};
+        }
+        if (page_ == Page::report) {
+            return {};
+        }
+        if (page_ == Page::issues) {
+            if (is_char(event, "e")) {
+                page_ = Page::list;
+                cursor_ = 0;
+            }
+            return {};
+        }
+
+        if (is_char(event, " ")) {
+            if (!result_.files.empty()) {
+                if (!selected_.erase(cursor_)) {
+                    selected_.insert(cursor_);
+                }
+            }
+        } else if (is_char(event, "a")) {
+            if (selected_.size() == result_.files.size()) {
+                selected_.clear();
+            } else {
+                selected_.clear();
+                for (std::size_t index = 0; index < result_.files.size(); ++index) {
+                    selected_.insert(index);
+                }
+            }
+        } else if (is_char(event, "d")) {
+            if (selected_.empty()) {
+                notice_ = tr("large.no_selection");
+            } else {
+                pending_.assign(selected_.begin(), selected_.end());
+                page_ = Page::confirm;
+                cursor_ = 0;
+            }
+        } else if (is_char(event, "e")) {
+            if (result_.issues.empty()) {
+                notice_ = tr("large.no_issues");
+            } else {
+                page_ = Page::issues;
+                cursor_ = 0;
+            }
+        } else if (is_char(event, "[")) {
             if (threshold_ > 0) {
                 --threshold_;
                 start_scan();
@@ -879,23 +1008,13 @@ public:
                 ++threshold_;
                 start_scan();
             }
-        } else if (is_char(event, "/") && !issues_) {
+        } else if (is_char(event, "/")) {
             vim_.reset();
             prompt_active_ = true;
             prompt_text_ = filter_;
-        } else if (is_char(event, "e")) {
-            if (issues_) {
-                issues_ = false;
-            } else if (!result_.issues.empty()) {
-                issues_ = true;
-            } else {
-                notice_ = tr("large.no_issues");
-            }
-            cursor_ = 0;
         } else if (is_char(event, "r")) {
             start_scan();
-        } else if ((event == Event::Return || is_char(event, "l")) && !issues_ &&
-                   !result_.files.empty()) {
+        } else if ((event == Event::Return || is_char(event, "l")) && !result_.files.empty()) {
             const auto& file = result_.files[cursor_];
             std::error_code error;
             const auto status = fs::symlink_status(file.path, error);
@@ -910,6 +1029,8 @@ public:
     }
 
 private:
+    enum class Page { list, issues, confirm, report };
+
     static constexpr std::array<std::uint64_t, 8> thresholds = {
         16, 32, 64, 128, 256, 512, 1024, 4096,
     };
@@ -919,7 +1040,29 @@ private:
     }
 
     [[nodiscard]] std::size_t row_count() const {
-        return issues_ ? result_.issues.size() : result_.files.size();
+        switch (page_) {
+        case Page::list:
+            return result_.files.size();
+        case Page::issues:
+            return result_.issues.size();
+        case Page::confirm:
+            return pending_.size();
+        case Page::report:
+            return report_ ? report_->outcomes.size() : 0;
+        }
+        return 0;
+    }
+
+    static const char* delete_label(LargeFileTrashState state) {
+        switch (state) {
+        case LargeFileTrashState::moved:
+            return "large.moved";
+        case LargeFileTrashState::skipped:
+            return "cleanup.skipped";
+        case LargeFileTrashState::failed:
+            return "cleanup.failed";
+        }
+        return "";
     }
 
     static std::vector<std::string> include_globs(const std::string& text) {
@@ -935,7 +1078,10 @@ private:
     void start_scan() {
         result_ = {};
         cursor_ = 0;
-        issues_ = false;
+        selected_.clear();
+        pending_.clear();
+        report_.reset();
+        page_ = Page::list;
         notice_.clear();
         job_.start(root_, min_bytes(), include_globs(filter_));
     }
@@ -959,7 +1105,10 @@ private:
     std::size_t threshold_ = 2;
     std::string filter_;
     std::string notice_;
-    bool issues_ = false;
+    Page page_ = Page::list;
+    std::set<std::size_t> selected_;
+    std::vector<std::size_t> pending_;
+    std::optional<LargeFileTrashResult> report_;
     bool started_ = false;
     bool prompt_active_ = false;
     std::string prompt_text_;
@@ -2627,6 +2776,10 @@ std::vector<HelpSection> help_sections() {
             {"h / q", tr("help.action.back")},
         }},
         {tr("help.section.large"), {
+            {"Space", tr("help.action.select")},
+            {"a", tr("help.action.all")},
+            {"d", tr("help.action.trash_files")},
+            {"y", tr("help.action.apply")},
             {"[ / ]", tr("help.action.threshold")},
             {"/", tr("help.action.filter")},
             {"e", tr("help.action.issues")},
