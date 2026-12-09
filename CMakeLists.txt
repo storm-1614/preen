@@ -1,0 +1,72 @@
+cmake_minimum_required(VERSION 3.20)
+project(preen LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate the compilation database")
+
+find_package(tomlplusplus CONFIG REQUIRED)
+
+add_library(preen_core src/scan.cpp src/cache_cleanup.cpp src/pacman_cleanup.cpp src/byte_size.cpp src/disk_sources.cpp src/cleanup_rules.cpp src/i18n.cpp)
+target_include_directories(preen_core PUBLIC include)
+target_compile_features(preen_core PUBLIC cxx_std_20)
+target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus)
+target_compile_definitions(preen_core PRIVATE
+    PREEN_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
+    PREEN_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
+target_compile_options(preen_core PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(preen-scan src/main.cpp)
+target_link_libraries(preen-scan PRIVATE preen_core)
+target_compile_options(preen-scan PRIVATE -Wall -Wextra -Wpedantic)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
+find_package(Threads REQUIRED)
+add_executable(preen src/tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/overview_view.cpp)
+target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
+target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(byte_size_test tests/byte_size_test.cpp)
+    target_link_libraries(byte_size_test PRIVATE preen_core)
+    add_test(NAME byte_size_format COMMAND byte_size_test)
+    add_executable(disk_sources_test tests/disk_sources_test.cpp)
+    target_link_libraries(disk_sources_test PRIVATE preen_core)
+    add_test(NAME disk_sources COMMAND disk_sources_test)
+    add_executable(scan_test tests/scan_test.cpp)
+    target_link_libraries(scan_test PRIVATE preen_core)
+    foreach(test_name IN ITEMS tree hardlinks sparse symlinks permission searchable_parent progress cancellation missing)
+        add_test(NAME scan_${test_name} COMMAND scan_test ${test_name})
+        set_tests_properties(scan_${test_name} PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+    endforeach()
+    add_executable(thumbnail_test tests/thumbnail_test.cpp)
+    target_link_libraries(thumbnail_test PRIVATE preen_core)
+    add_test(NAME thumbnail_cleanup COMMAND thumbnail_test)
+    add_executable(pacman_test tests/pacman_test.cpp)
+    target_link_libraries(pacman_test PRIVATE preen_core)
+    add_test(NAME pacman_cleanup COMMAND pacman_test)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(pacman_view_test tests/pacman_view_test.cpp src/pacman_view.cpp)
+        target_include_directories(pacman_view_test PRIVATE src)
+        target_link_libraries(pacman_view_test PRIVATE preen_core PkgConfig::NCURSESW)
+        add_test(NAME pacman_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test>)
+        add_test(NAME pacman_terminal_authorization_english COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test> english)
+        add_test(NAME tui_navigation COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen>)
+        add_test(NAME tui_thumbnail_cleanup COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> cleanup)
+        add_test(NAME tui_thumbnail_folder_selection COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> folder_cleanup)
+        add_test(NAME tui_yay_direct_selection COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> yay_cleanup)
+        add_test(NAME tui_default_english COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> english)
+        add_test(NAME tui_language_fallback COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> language_fallback)
+    endif()
+endif()

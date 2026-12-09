@@ -1,0 +1,10 @@
+version = 1
+type = "files"
+id = "chromium-http"
+label = "Chromium web cache"
+root = "chromium"
+directories = ['(Default|Guest Profile|Profile [0-9]+)/Cache/Cache_Data']
+file_pattern = '[0-9A-Fa-f]{16}_[0-9]+'
+
+[labels]
+zh = "Chromium 网页缓存"

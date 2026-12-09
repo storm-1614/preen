@@ -1,0 +1,12 @@
+version = 1
+type = "files"
+id = "yay-packages"
+label = "Yay package archives"
+root = "yay"
+directories = ['.+']
+required_file = "PKGBUILD"
+file_pattern = '.*\.pkg\.tar(\.(zst|xz|gz|bz2|lz4|lrz|lzo|lz|Z))?'
+companion_suffix = ".sig"
+
+[labels]
+zh = "Yay 编译归档"

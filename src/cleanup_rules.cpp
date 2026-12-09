@@ -1,0 +1,206 @@
+#include "preen/cleanup_rules.hpp"
+#include "preen/i18n.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <toml++/toml.hpp>
+
+namespace preen {
+namespace {
+
+namespace fs = std::filesystem;
+
+[[noreturn]] void invalid(const fs::path& path, const std::string& message) {
+    throw std::runtime_error(trf("rules.error", path.native(), message));
+}
+
+void check_keys(const toml::table& table, const fs::path& path,
+                std::initializer_list<std::string_view> allowed) {
+    for (const auto& [key, value] : table) {
+        if (std::ranges::find(allowed, key.str()) == allowed.end()) {
+            invalid(path, trf("rules.unknown_field", key.str()));
+        }
+    }
+}
+
+std::string string_field(const toml::table& table, const fs::path& path, const std::string& name,
+                         bool optional = false) {
+    const auto field = table[name];
+    if (!field && optional) {
+        return {};
+    }
+    const auto text = field.value<std::string>();
+    if (!text || text->empty() || text->find('\0') != text->npos) {
+        invalid(path, trf("rules.string_required", name));
+    }
+    return *text;
+}
+
+fs::path relative_path(const std::string& text, const fs::path& source, const std::string& field) {
+    const fs::path path(text);
+    if (path.is_absolute() || text.ends_with('/') || text.find("//") != text.npos ||
+        std::ranges::any_of(path, [](const auto& component) {
+            return component.empty() || component == "." || component == "..";
+        })) {
+        invalid(source, trf("rules.relative_path", field));
+    }
+    return path;
+}
+
+std::regex checked_regex(const std::string& pattern, const fs::path& source, const std::string& field) {
+    try {
+        return std::regex(pattern, std::regex::ECMAScript | std::regex::optimize);
+    } catch (const std::regex_error& error) {
+        invalid(source, trf("rules.regex_error", field, error.what()));
+    }
+}
+
+std::string localized_label(const toml::table& table, const fs::path& source) {
+    auto label = string_field(table, source, "label");
+    const auto field = table["labels"];
+    if (!field) {
+        return label;
+    }
+    const auto* labels = field.as_table();
+    if (labels == nullptr) {
+        invalid(source, tr("rules.labels"));
+    }
+    for (const auto& [tag, node] : *labels) {
+        const auto value = node.value_exact<std::string>();
+        if (!value || value->empty() || value->find('\0') != value->npos) {
+            invalid(source, tr("rules.labels"));
+        }
+    }
+
+    auto language = ui_language();
+    for (;;) {
+        if (const auto translated = (*labels)[language].value_exact<std::string>()) {
+            return *translated;
+        }
+        const auto separator = language.rfind('-');
+        if (separator == language.npos) {
+            return label;
+        }
+        language = language.substr(0, separator);
+    }
+}
+
+CacheFileRule parse_file_rule(const toml::table& table, const fs::path& source) {
+    check_keys(table, source, {"version", "type", "id", "label", "root", "directories",
+                               "file_pattern", "required_file", "companion_suffix", "labels"});
+    CacheFileRule rule;
+    rule.id = string_field(table, source, "id");
+    rule.label = localized_label(table, source);
+    rule.root = relative_path(string_field(table, source, "root"), source, "root");
+    rule.file_pattern = checked_regex(string_field(table, source, "file_pattern"), source, "file_pattern");
+    rule.required_file = string_field(table, source, "required_file", true);
+    rule.companion_suffix = string_field(table, source, "companion_suffix", true);
+    if (!rule.required_file.empty() &&
+        (fs::path(rule.required_file).has_parent_path() || rule.required_file == "." || rule.required_file == "..")) {
+        invalid(source, tr("rules.required_file"));
+    }
+    if (!rule.companion_suffix.empty() &&
+        (rule.companion_suffix.size() < 2 || rule.companion_suffix.front() != '.' ||
+         rule.companion_suffix.find('/') != std::string::npos)) {
+        invalid(source, tr("rules.companion"));
+    }
+
+    const auto* patterns = table["directories"].as_array();
+    if (!patterns || patterns->empty()) {
+        invalid(source, tr("rules.directories"));
+    }
+    for (const auto& pattern : *patterns) {
+        const auto text = pattern.value<std::string>();
+        if (!text || text->empty() || text->find('\0') != text->npos) {
+            invalid(source, tr("rules.directory_item"));
+        }
+        DirectoryPattern components;
+        // "." denotes the rule's root itself. Other entries are finite paths
+        // whose components are matched independently against real names.
+        if (*text != ".") {
+            for (const auto& component : relative_path(*text, source, "directories")) {
+                components.push_back(checked_regex(component.native(), source, "directories"));
+            }
+        }
+        rule.directories.push_back(std::move(components));
+    }
+    return rule;
+}
+
+}  // namespace
+
+CleanupRules load_cleanup_rules(const fs::path& directory) {
+    std::vector<fs::path> sources;
+    std::error_code error;
+    fs::directory_iterator item(directory, error);
+    const fs::directory_iterator end;
+    if (error) {
+        invalid(directory, error.message());
+    }
+    for (; item != end; item.increment(error)) {
+        if (item->path().extension() == ".toml") {
+            const auto status = item->symlink_status(error);
+            if (error || !fs::is_regular_file(status)) {
+                invalid(item->path(), error ? error.message() : tr("rules.not_regular"));
+            }
+            sources.push_back(item->path());
+        }
+    }
+    if (error) {
+        invalid(directory, error.message());
+    }
+    std::ranges::sort(sources);
+
+    CleanupRules result{};
+    bool found_pacman = false;
+    std::set<std::string> ids;
+    for (const auto& source : sources) {
+        toml::table table;
+        try {
+            table = toml::parse_file(source.native());
+        } catch (const toml::parse_error& error) {
+            invalid(source, std::string(error.description()));
+        }
+        if (table["version"].value_exact<std::int64_t>() != 1) {
+            invalid(source, tr("rules.version"));
+        }
+        const auto type = string_field(table, source, "type");
+        if (type == "files") {
+            auto rule = parse_file_rule(table, source);
+            if (!ids.insert(rule.id).second) {
+                invalid(source, trf("rules.duplicate_id", rule.id));
+            }
+            result.files.push_back(std::move(rule));
+        } else if (type == "pacman") {
+            check_keys(table, source, {"version", "type", "keep"});
+            const auto keep = table["keep"].value_exact<std::int64_t>();
+            if (found_pacman || !keep || *keep < 0 ||
+                static_cast<std::uint64_t>(*keep) > std::numeric_limits<unsigned>::max()) {
+                invalid(source, tr("rules.pacman"));
+            }
+            result.pacman_keep = static_cast<unsigned>(*keep);
+            found_pacman = true;
+        } else {
+            invalid(source, trf("rules.unknown_type", type));
+        }
+    }
+    if (!found_pacman) {
+        invalid(directory, tr("rules.missing_pacman"));
+    }
+    return result;
+}
+
+const CleanupRules& default_cleanup_rules() {
+    static const auto rules = [] {
+        if (const auto* override_dir = std::getenv("PREEN_RULES_DIR"); override_dir != nullptr) {
+            return load_cleanup_rules(override_dir);
+        }
+        return load_cleanup_rules(PREEN_RULES_DIR);
+    }();
+    return rules;
+}
+
+}  // namespace preen

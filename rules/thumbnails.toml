@@ -1,0 +1,10 @@
+version = 1
+type = "files"
+id = "desktop-thumbnails"
+label = "Desktop thumbnails"
+root = "thumbnails"
+directories = ["normal", "large", "x-large", "xx-large", 'fail/.+']
+file_pattern = '[0-9a-f]{32}\.png'
+
+[labels]
+zh = "桌面缩略图"

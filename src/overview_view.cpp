@@ -1,0 +1,140 @@
+#include "terminal_view.hpp"
+#include "preen/scan.hpp"
+
+#include <mutex>
+#include <thread>
+
+namespace preen::terminal {
+
+std::string_view source_label(DiskCategory category) {
+    switch (category) {
+    case DiskCategory::directory:
+        return tr("source.directory");
+    case DiskCategory::application_cache:
+        return tr("source.application_cache");
+    case DiskCategory::package_cache:
+        return tr("source.package_cache");
+    case DiskCategory::system_logs:
+        return tr("source.system_logs");
+    case DiskCategory::temporary_files:
+        return tr("source.temporary_files");
+    case DiskCategory::trash:
+        return tr("source.trash");
+    }
+    return {};
+}
+
+std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> sources) {
+    struct Usage {
+        std::uint64_t bytes;
+        bool partial;
+        bool missing;
+    };
+    std::vector<std::optional<Usage>> usage(sources.size());
+    std::mutex usage_mutex;
+    std::size_t active_source = 0;
+    std::jthread scan([&](std::stop_token stop) {
+        for (std::size_t index = 0; index < sources.size() && !stop.stop_requested(); ++index) {
+            const auto result = scan_directory(sources[index].root, {stop, {}});
+            const bool missing = result.entries.empty() && result.issues.size() == 1 &&
+                                 result.issues.front().error == std::errc::no_such_file_or_directory &&
+                                 result.issues.front().path == sources[index].root;
+            const std::lock_guard lock(usage_mutex);
+            usage[index] = Usage{
+                result.allocated_bytes, result.cancelled || !result.issues.empty(), missing
+            };
+            active_source = index + 1;
+        }
+    });
+
+    std::size_t current = 0;
+    for (;;) {
+        int height, width;
+        getmaxyx(stdscr, height, width);
+        erase();
+        draw_line(0, width, tr("overview.title"), true);
+        if (height >= 6) {
+            draw_line(1, width, tr("overview.columns"));
+            const auto visible = static_cast<std::size_t>(height - 4);
+            const auto first = current >= visible ? current + 1 - visible : 0;
+            const std::lock_guard lock(usage_mutex);
+            for (std::size_t i = first; i < sources.size() && i - first < visible; ++i) {
+                std::string line;
+                if (!usage[i]) {
+                    if (scan.get_stop_token().stop_requested()) {
+                        line = tr("overview.not_scanned");
+                    } else {
+                        line = i == active_source ? tr("overview.scanning") : tr("overview.waiting");
+                    }
+                } else if (usage[i]->missing) {
+                    line = tr("overview.not_found");
+                } else {
+                    line = size_column(usage[i]->bytes);
+                    if (usage[i]->partial) {
+                        line += " *";
+                    }
+                }
+                line += "  ";
+                line += source_label(sources[i].category);
+                line += "  ";
+                line += sources[i].root.native();
+                draw_line(2 + static_cast<int>(i - first), width, line, i == current);
+            }
+            draw_line(height - 2, width, tr("overview.note"));
+            draw_line(height - 1, width, tr("overview.keys"));
+        }
+        refresh();
+
+        switch (getch()) {
+        case 'q':
+            return std::nullopt;
+        case 27:
+            scan.request_stop();
+            break;
+        case KEY_UP:
+        case 'k':
+            if (current > 0) {
+                --current;
+            }
+            break;
+        case KEY_DOWN:
+        case 'j':
+            if (current + 1 < sources.size()) {
+                ++current;
+            }
+            break;
+        case KEY_ENTER:
+        case '\r':
+        case '\n':
+            if (!sources.empty()) {
+                return current;
+            }
+            break;
+        }
+    }
+}
+
+void show_file_details(const std::filesystem::path& path, const std::filesystem::file_status& status,
+                       std::uint64_t allocated) {
+    for (;;) {
+        int height, width;
+        getmaxyx(stdscr, height, width);
+        erase();
+        draw_line(0, width, tr("file.title"), true);
+        if (height >= 6) {
+            draw_line(1, width, trf("file.name", path.filename().native()));
+            draw_line(2, width, trf("file.location", path.parent_path().native()));
+            const std::string_view type = std::filesystem::is_regular_file(status) ? tr("file.regular") :
+                std::filesystem::is_symlink(status) ? tr("file.symlink") : tr("file.other");
+            draw_line(3, width, trf("file.usage", type, format_bytes(allocated)));
+            draw_line(height - 1, width, tr("common.back_h"));
+        }
+        refresh();
+        const int key = getch();
+        if (key == 'h' || key == 'q' || key == 27 || key == KEY_BACKSPACE) {
+            return;
+        }
+    }
+}
+
+}  // namespace preen::terminal

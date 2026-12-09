@@ -1,0 +1,74 @@
+#pragma once
+
+#include "preen/disk_sources.hpp"
+#include "preen/i18n.hpp"
+#include "preen/byte_size.hpp"
+
+#include <cwchar>
+#include <filesystem>
+#include <ncurses.h>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace preen::terminal {
+
+inline std::string size_column(std::uint64_t bytes) {
+    constexpr std::size_t width = 10;
+    auto text = format_bytes(bytes);
+    if (text.size() < width) {
+        text.insert(0, width - text.size(), ' ');
+    }
+    return text;
+}
+
+inline void draw_line(int row, int width, std::string_view text, bool selected = false) {
+    if (width <= 1) {
+        return;
+    }
+    std::wstring display;
+    std::mbstate_t decoder{};
+    int columns = 0;
+    while (!text.empty()) {
+        wchar_t character = 0;
+        const auto read = std::mbrtowc(&character, text.data(), text.size(), &decoder);
+        if (read == 0 || read == static_cast<std::size_t>(-1) ||
+            read == static_cast<std::size_t>(-2)) {
+            character = L'?';
+            decoder = {};
+            text.remove_prefix(1);
+        } else {
+            text.remove_prefix(read);
+        }
+        int cells = wcwidth(character);
+        if (cells < 0) {
+            character = L'?';
+            cells = 1;
+        }
+        if (columns + cells >= width) {
+            break;
+        }
+        columns += cells;
+        display.push_back(character);
+    }
+    if (selected) {
+        attron(A_REVERSE);
+    }
+    mvaddwstr(row, 0, display.c_str());
+    if (selected) {
+        attroff(A_REVERSE);
+    }
+}
+
+[[nodiscard]] std::string_view source_label(DiskCategory category);
+[[nodiscard]] std::optional<std::size_t> show_disk_overview(std::span<const DiskSource> sources);
+void show_file_details(const std::filesystem::path& path, const std::filesystem::file_status& status,
+                       std::uint64_t allocated);
+
+[[nodiscard]] bool show_user_cache_cleanup(const std::filesystem::path& cache_home,
+                                           const std::filesystem::path& focus, bool select_focus);
+
+[[nodiscard]] bool show_pacman_cleanup(const PacmanRunner& runner = run_pacman_command);
+
+}  // namespace preen::terminal

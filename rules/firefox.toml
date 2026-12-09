@@ -1,0 +1,10 @@
+version = 1
+type = "files"
+id = "firefox-http"
+label = "Firefox web cache"
+root = "mozilla/firefox"
+directories = ['.+/cache2/entries']
+file_pattern = '[0-9A-Fa-f]{40}'
+
+[labels]
+zh = "Firefox 网页缓存"

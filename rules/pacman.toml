@@ -1,0 +1,5 @@
+version = 1
+type = "pacman"
+
+# 终端界面可以针对所选软件包覆盖此默认值。
+keep = 3

@@ -1,0 +1,10 @@
+version = 1
+type = "files"
+id = "chrome-http"
+label = "Chrome web cache"
+root = "google-chrome"
+directories = ['(Default|Guest Profile|Profile [0-9]+)/Cache/Cache_Data']
+file_pattern = '[0-9A-Fa-f]{16}_[0-9]+'
+
+[labels]
+zh = "Chrome 网页缓存"
