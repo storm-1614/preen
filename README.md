@@ -6,12 +6,12 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Features
 
-- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, your home trash, and a large-file finder. Temporary files and large-file results are read-only.
+- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary files and large-file results are read-only.
 - **Large-file discovery.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters and file details.
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. Other files under `/var/log` stay read-only. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
-- **Home trash.** Browse the newest deletions, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
+- **Trash.** Browse the home trash or a trash on any mounted volume, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
 - **Editable rules.** Add or change TOML rules and restart the app to load them. The interface shows disk usage separately from the estimated space a cleanup can reclaim.
 
 ## Build and run
@@ -102,7 +102,7 @@ Selecting a folder selects only files matched by a cleanup rule. For application
 
 ### Large files
 
-Select **Large files** in the storage overview, alongside the cache, log, temporary-file, and Home trash entries, to scan your home directory. Results are regular files at or above the selected threshold, ranked by allocated space; symbolic links are not followed and other mounted filesystems are skipped.
+Select **Large files** in the storage overview, alongside the cache, log, temporary-file, and trash entries, to scan your home directory. Results are regular files at or above the selected threshold, ranked by allocated space; symbolic links are not followed and other mounted filesystems are skipped.
 
 Use `[` / `]` to lower or raise the threshold (16 MiB to 4 GiB), `/` to filter by a path glob or substring, `Enter` for file details, `e` for read errors, and `r` to rescan. The default threshold is 64 MiB and the screen keeps the largest 200 matches. The scan is read-only; use the cleanup screens to remove files.
 
@@ -112,9 +112,11 @@ Open **System logs** from the storage overview and press `c` to preview journal 
 
 The preview lists archived `*.journal` files older than the cutoff. The active journal and `/var/log` files outside the systemd journal are left untouched, and `journalctl` remains the authority on what is removed. Press `h` or `q` to return to the log browser.
 
-### Home trash
+### Trash
 
-Open **Home trash** from the storage overview. Press `/` to search by name or original path, `Enter` for item details, and `Space` to toggle an item. Press `r` to restore the selection to its original location without replacing an existing file, or `d` to review the selection for permanent deletion. Press `E` to review all paired items for permanent deletion. For each action, press `y` only after reviewing the confirmation screen.
+Open **Trash** from the storage overview. preen looks for the XDG home trash and for per-volume trashes at `<mount>/.Trash/<uid>` or `<mount>/.Trash-<uid>`. When more than one trash exists, a **Trash locations** page lists the home trash and each mounted volume first; choose one to open its manager, and the manager header shows the selected path. With a single trash, the manager opens directly.
+
+Press `/` to search by name or original path, `Enter` for item details, and `Space` to toggle an item. Press `r` to restore the selection to its original location without replacing an existing file, or `d` to review the selection for permanent deletion. Press `E` to review all paired items for permanent deletion. For each action, press `y` only after reviewing the confirmation screen.
 
 Press `D` and enter the minimum number of days since deletion. For example, entering 30 includes items deleted at least 30 full days ago. Each day is 24 hours, based on the deletion time recorded in `.trashinfo`. Items with an unknown deletion time are excluded from this filter. The `e` key lists items with scan issues, including missing trash files or metadata. [FreeDesktop Trash specification](https://specifications.freedesktop.org/trash/latest/)
 
@@ -140,7 +142,7 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [x] Broaden application and development cache coverage.
 - [x] Add a journald retention policy for system logs.
 - [ ] Add cleanup policies for temporary files.
-- [ ] Support trash on other mounted volumes, cross-device restore, and restore to an alternative destination.
+- [ ] Support cross-device restore and restore to an alternative destination.
 - [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.
 - [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.
 - [ ] Add a restricted authorization helper for system cleanup and package preen for Arch Linux.

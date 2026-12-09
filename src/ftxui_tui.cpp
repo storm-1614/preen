@@ -1517,7 +1517,7 @@ public:
         }
         if (prompt_active_) {
             return ftxui::vbox({
-                header_bar(tr("trash.title")),
+                header_bar(header_title()),
                 footer_hint(tr(prompt_kind_ == PromptKind::search ? "trash.search_prompt" :
                                                                    "trash.age_prompt")),
                 ftxui::text(prompt_text_ + "▏") | ftxui::bold | fg(ftxui::Color::White),
@@ -1530,7 +1530,7 @@ public:
         }
 
         std::vector<Element> lines;
-        lines.push_back(header_bar(tr("trash.title")));
+        lines.push_back(header_bar(header_title()));
         if (page_ == Page::details) {
             const auto& item = plan_.items()[detail_];
             lines.push_back(footer_line(trf("file.name", item.name.native()),
@@ -1790,6 +1790,10 @@ private:
         text.erase(position);
     }
 
+    [[nodiscard]] std::string header_title() const {
+        return std::string(tr("trash.title")) + "  " + root_.native();
+    }
+
     ftxui::ScreenInteractive& screen_;
     fs::path root_;
     TrashPlan plan_;
@@ -1808,6 +1812,75 @@ private:
     bool prompt_active_ = false;
     PromptKind prompt_kind_ = PromptKind::search;
     std::string prompt_text_;
+};
+
+class TrashPickerScreen final : public Screen {
+public:
+    TrashPickerScreen(ftxui::ScreenInteractive& screen, std::vector<TrashRoot> roots)
+        : screen_(screen), roots_(std::move(roots)) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("trash.locations_title")));
+        if (height < 6) {
+            lines.push_back(footer_notice(tr("common.window_back")));
+            return ftxui::vbox(std::move(lines));
+        }
+        lines.push_back(footer_hint(trf("trash.locations_summary", roots_.size())));
+        const auto capacity = page_capacity(height, 4);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && cursor_ >= visible ? cursor_ + 1 - visible : 0;
+        std::vector<Element> rows;
+        for (std::size_t index = first; index < roots_.size() && index - first < visible; ++index) {
+            const auto& root = roots_[index];
+            std::string text = root.home ? std::string(tr("trash.location_home")) :
+                                           trf("trash.location_volume", root.mount.native());
+            text += "  ";
+            text += root.root.native();
+            rows.push_back(list_row("● ", "", std::move(text), index == cursor_,
+                                    root.home ? ftxui::Color::Green : ftxui::Color::White,
+                                    ftxui::Color::GrayDark));
+        }
+        lines.push_back(flex_rows(std::move(rows)));
+        lines.push_back(footer_line(tr("vim.trash.locations_keys")));
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(cursor_, static_cast<int>(roots_.size()),
+                             page_capacity(view_size(screen_).height, 4), motion);
+            }
+            return {};
+        }
+        if (event == Event::Return || is_char(event, "l")) {
+            if (!roots_.empty()) {
+                return Transition::push(std::make_unique<TrashScreen>(screen_, roots_[cursor_].root));
+            }
+            return {};
+        }
+        if (is_char(event, "q") || is_char(event, "h") || event == Event::Escape ||
+            event == Event::Backspace) {
+            return Transition::pop();
+        }
+        return {};
+    }
+
+private:
+    ftxui::ScreenInteractive& screen_;
+    std::vector<TrashRoot> roots_;
+    std::size_t cursor_ = 0;
+    VimState vim_;
 };
 
 class JournalCleanupScreen final : public Screen {
@@ -2224,7 +2297,12 @@ private:
                 screen_, source.root, focus, select_entry));
         }
         if (source.category == DiskCategory::trash && !select_entry) {
-            return Transition::push(std::make_unique<TrashScreen>(screen_, source.root));
+            const auto roots = discover_trash_roots();
+            if (roots.size() > 1) {
+                return Transition::push(std::make_unique<TrashPickerScreen>(screen_, roots));
+            }
+            return Transition::push(std::make_unique<TrashScreen>(
+                screen_, roots.empty() ? source.root : roots.front().root));
         }
         if (source.category == DiskCategory::package_cache && !select_entry) {
             return Transition::push(std::make_unique<PacmanCleanupScreen>(screen_));
@@ -2349,7 +2427,11 @@ public:
                     }
                     text += preen::ui::source_label(sources_[i].category);
                     text += "  ";
-                    text += sources_[i].root.native();
+                    if (sources_[i].category == DiskCategory::trash && sources_[i].roots.size() > 1) {
+                        text += trf("trash.overview_locations", sources_[i].roots.size());
+                    } else {
+                        text += sources_[i].root.native();
+                    }
                     row_elements.push_back(list_row(std::move(marker), std::move(size_text),
                                                     std::move(text), i == current_,
                                                     ftxui::Color::White, marker_color));
@@ -2388,8 +2470,12 @@ public:
             }
             const auto selected = current_;
             if (sources_[selected].category == DiskCategory::trash) {
-                return Transition::push(std::make_unique<TrashScreen>(screen_,
-                                                                      sources_[selected].root));
+                const auto roots = discover_trash_roots();
+                if (roots.size() > 1) {
+                    return Transition::push(std::make_unique<TrashPickerScreen>(screen_, roots));
+                }
+                return Transition::push(std::make_unique<TrashScreen>(
+                    screen_, roots.empty() ? sources_[selected].root : roots.front().root));
             }
             return Transition::push(std::make_unique<BrowseScreen>(screen_, sources_, selected, true));
         }
@@ -2419,16 +2505,26 @@ private:
         worker_ = std::jthread([this](std::stop_token stop) {
             try {
                 for (std::size_t index = 0; index < sources_.size() && !stop.stop_requested(); ++index) {
-                    const auto result = scan_directory(sources_[index].root, {stop, {}});
-                    const bool missing = result.entries.empty() && result.issues.size() == 1 &&
-                                         result.issues.front().error ==
-                                             std::errc::no_such_file_or_directory &&
-                                         result.issues.front().path == sources_[index].root;
+                    std::uint64_t bytes = 0;
+                    bool partial = false;
+                    bool found = false;
+                    for (const auto& root : scan_roots(sources_[index])) {
+                        const auto result = scan_directory(root, {stop, {}});
+                        bytes += result.allocated_bytes;
+                        partial = partial || result.cancelled || !result.issues.empty();
+                        const bool missing = result.entries.empty() && result.issues.size() == 1 &&
+                                             result.issues.front().error ==
+                                                 std::errc::no_such_file_or_directory &&
+                                             result.issues.front().path == root;
+                        found = found || !missing;
+                        screen_.PostEvent(Event::Custom);
+                        if (result.cancelled || stop.stop_requested()) {
+                            break;
+                        }
+                    }
                     {
                         const std::lock_guard lock(mutex_);
-                        usage_[index] = Usage{
-                            result.allocated_bytes, result.cancelled || !result.issues.empty(), missing
-                        };
+                        usage_[index] = Usage{bytes, partial, !found};
                         active_ = index + 1;
                     }
                     screen_.PostEvent(Event::Custom);

@@ -1,6 +1,16 @@
 #include "preen/disk_sources.hpp"
 
+#include <algorithm>
 #include <cstdlib>
+#include <fstream>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include <sys/types.h>
+#include <unistd.h>
 
 namespace preen {
 namespace {
@@ -17,7 +27,117 @@ fs::path xdg_home(const char* variable, const fs::path& fallback) {
     return {};
 }
 
+fs::path mounts_location() {
+    if (const auto* value = std::getenv("PREEN_MOUNTS_FILE"); value != nullptr && *value != '\0') {
+        return value;
+    }
+    return "/proc/self/mounts";
+}
+
+// Mount points in /proc/self/mounts escape space, tab, newline and backslash
+// as three-digit octal sequences such as \040.
+std::optional<fs::path> decode_mount_point(std::string_view field) {
+    std::string decoded;
+    decoded.reserve(field.size());
+    for (std::size_t i = 0; i < field.size(); ++i) {
+        if (field[i] == '\\' && i + 3 < field.size() && field[i + 1] >= '0' && field[i + 1] <= '3' &&
+            field[i + 2] >= '0' && field[i + 2] <= '7' && field[i + 3] >= '0' && field[i + 3] <= '7') {
+            const int value = (field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 + (field[i + 3] - '0');
+            if (value == 0) {
+                return std::nullopt;
+            }
+            decoded.push_back(static_cast<char>(value));
+            i += 3;
+        } else {
+            decoded.push_back(field[i]);
+        }
+    }
+    fs::path path(decoded);
+    if (path.empty() || !path.is_absolute() ||
+        std::ranges::any_of(path, [](const auto& part) { return part == ".."; })) {
+        return std::nullopt;
+    }
+    return path.lexically_normal();
+}
+
+std::vector<fs::path> read_mount_points(const fs::path& mounts) {
+    std::ifstream input(mounts);
+    std::set<fs::path> points;
+    std::string line;
+    while (std::getline(input, line)) {
+        const auto separator = line.find(' ');
+        if (separator == std::string::npos) {
+            continue;
+        }
+        auto field = std::string_view(line).substr(separator + 1);
+        field = field.substr(0, field.find(' '));
+        if (auto point = decode_mount_point(field)) {
+            points.insert(std::move(*point));
+        }
+    }
+    return {points.begin(), points.end()};
+}
+
+bool usable_shared_trash(const fs::path& path) {
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    if (error || !fs::is_directory(status)) {
+        return false;
+    }
+    return (status.permissions() & fs::perms::sticky_bit) != fs::perms::none;
+}
+
+std::optional<TrashRoot> volume_trash(const fs::path& mount, uid_t uid) {
+    std::error_code error;
+    const auto shared = mount / ".Trash";
+    if (usable_shared_trash(shared)) {
+        const auto candidate = shared / std::to_string(uid);
+        const auto status = fs::symlink_status(candidate, error);
+        if (!error && fs::is_directory(status)) {
+            return TrashRoot{candidate, mount, false};
+        }
+    }
+    const auto candidate = mount / (".Trash-" + std::to_string(uid));
+    const auto status = fs::symlink_status(candidate, error);
+    if (!error && fs::is_directory(status)) {
+        return TrashRoot{candidate, mount, false};
+    }
+    return std::nullopt;
+}
+
 }  // namespace
+
+std::vector<TrashRoot> discover_trash_roots(const fs::path& mounts) {
+    std::vector<TrashRoot> roots;
+    std::set<fs::path> seen;
+    const auto add = [&](TrashRoot candidate) {
+        std::error_code error;
+        auto key = fs::weakly_canonical(candidate.root, error);
+        if (error) {
+            key = candidate.root.lexically_normal();
+        }
+        if (seen.insert(std::move(key)).second) {
+            roots.push_back(std::move(candidate));
+        }
+    };
+
+    if (const auto data = xdg_home("XDG_DATA_HOME", ".local/share"); !data.empty()) {
+        const auto home = data / "Trash";
+        std::error_code error;
+        const auto status = fs::symlink_status(home, error);
+        if (!error && fs::is_directory(status)) {
+            add(TrashRoot{home, {}, true});
+        }
+    }
+
+    const auto uid = geteuid();
+    for (const auto& mount : read_mount_points(mounts.empty() ? mounts_location() : mounts)) {
+        if (auto root = volume_trash(mount, uid)) {
+            add(std::move(*root));
+        }
+    }
+    return roots;
+}
 
 std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run) {
     std::vector<DiskSource> sources;
@@ -30,7 +150,14 @@ std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run) {
     sources.push_back({DiskCategory::system_logs, "/var/log"});
     sources.push_back({DiskCategory::temporary_files, "/var/tmp"});
     if (const auto data = xdg_home("XDG_DATA_HOME", ".local/share"); !data.empty()) {
-        sources.push_back({DiskCategory::trash, data / "Trash"});
+        std::vector<fs::path> roots;
+        for (const auto& root : discover_trash_roots()) {
+            roots.push_back(root.root);
+        }
+        if (roots.empty()) {
+            roots.push_back(data / "Trash");
+        }
+        sources.push_back({DiskCategory::trash, roots.front(), std::move(roots)});
     }
     return sources;
 }

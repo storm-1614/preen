@@ -56,14 +56,23 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
     std::size_t active_source = 0;
     std::jthread scan([&](std::stop_token stop) {
         for (std::size_t index = 0; index < sources.size() && !stop.stop_requested(); ++index) {
-            const auto result = scan_directory(sources[index].root, {stop, {}});
-            const bool missing = result.entries.empty() && result.issues.size() == 1 &&
-                                 result.issues.front().error == std::errc::no_such_file_or_directory &&
-                                 result.issues.front().path == sources[index].root;
+            std::uint64_t bytes = 0;
+            bool partial = false;
+            bool found = false;
+            for (const auto& root : scan_roots(sources[index])) {
+                const auto result = scan_directory(root, {stop, {}});
+                bytes += result.allocated_bytes;
+                partial = partial || result.cancelled || !result.issues.empty();
+                const bool missing = result.entries.empty() && result.issues.size() == 1 &&
+                                     result.issues.front().error == std::errc::no_such_file_or_directory &&
+                                     result.issues.front().path == root;
+                found = found || !missing;
+                if (result.cancelled || stop.stop_requested()) {
+                    break;
+                }
+            }
             const std::lock_guard lock(usage_mutex);
-            usage[index] = Usage{
-                result.allocated_bytes, result.cancelled || !result.issues.empty(), missing
-            };
+            usage[index] = Usage{bytes, partial, !found};
             active_source = index + 1;
         }
     });
@@ -116,7 +125,11 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
                     }
                     text += source_label(sources[i].category);
                     text += "  ";
-                    text += sources[i].root.native();
+                    if (sources[i].category == DiskCategory::trash && sources[i].roots.size() > 1) {
+                        text += trf("trash.overview_locations", sources[i].roots.size());
+                    } else {
+                        text += sources[i].root.native();
+                    }
                 }
                 std::string line(ui::overview_prefix_width, ' ');
                 line += usage_text;

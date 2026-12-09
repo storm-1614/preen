@@ -78,6 +78,9 @@ void show_large_files(const std::filesystem::path& root);
 [[nodiscard]] bool show_journal_cleanup(const std::filesystem::path& journal_root,
                                         const JournalRunner& runner = run_journal_command);
 
+[[nodiscard]] std::optional<std::filesystem::path> select_trash_root(
+    std::span<const TrashRoot> roots);
+
 void show_trash(const std::filesystem::path& root);
 
 }  // namespace preen::terminal

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <unistd.h>
 
 namespace {
 namespace fs = std::filesystem;
@@ -97,12 +98,52 @@ void test_restore_and_stale() {
             fs::exists(f.trash / "info" / "stale.trashinfo"),
             "changes inside a tree must invalidate the permanent-delete plan");
 }
+void test_volume_layouts() {
+    auto pattern = (fs::temp_directory_path() / "preen-trash-volume-XXXXXX").string();
+    if (mkdtemp(pattern.data()) == nullptr) {
+        throw std::runtime_error("mkdtemp failed");
+    }
+    const fs::path base = pattern;
+    const auto uid = std::to_string(geteuid());
+    try {
+        std::size_t index = 0;
+        for (const auto& relative : {".Trash-" + uid, ".Trash/" + uid}) {
+            const auto volume = base / ("volume" + std::to_string(index++));
+            const auto trash = volume / relative;
+            fs::create_directories(trash / "files");
+            fs::create_directories(trash / "info");
+            std::ofstream(trash / "files" / "payload") << "payload";
+            std::ofstream(trash / "info" / "payload.trashinfo")
+                << "[Trash Info]\nPath=" << (volume / "payload").native()
+                << "\nDeletionDate=2026-01-01T12:00:00\n";
+
+            const auto plan = preview_trash(trash);
+            require(plan.items().size() == 1 && plan.items()[0].name == "payload" &&
+                    plan.items()[0].original == volume / "payload" && plan.issues().empty(),
+                    "per-volume trash layouts must be readable");
+            const std::array<std::size_t, 1> selected{0};
+            const auto report = apply_trash(plan, TrashAction::erase, selected);
+            require(report.size() == 1 && !report[0].error &&
+                    !fs::exists(trash / "files" / "payload") &&
+                    !fs::exists(trash / "info" / "payload.trashinfo"),
+                    "per-volume trash layouts must support permanent deletion");
+        }
+    } catch (...) {
+        std::error_code error;
+        fs::remove_all(base, error);
+        throw;
+    }
+    std::error_code error;
+    fs::remove_all(base, error);
+}
+
 }  // namespace
 
 int main() {
     try {
         test_age_and_delete();
         test_restore_and_stale();
+        test_volume_layouts();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -99,6 +99,8 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME tui_trash_age_cleanup COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/trash_smoke.py $<TARGET_FILE:preen>)
+        add_test(NAME tui_trash_locations_ncurses COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/trash_locations_smoke.py $<TARGET_FILE:preen> ncurses)
         add_executable(pacman_view_test tests/pacman_view_test.cpp src/pacman_view.cpp)
         target_include_directories(pacman_view_test PRIVATE src)
         target_link_libraries(pacman_view_test PRIVATE preen_core PkgConfig::NCURSESW)
@@ -128,6 +130,8 @@ if(BUILD_TESTING)
         if(PREEN_FTXUI)
             add_test(NAME tui_large_files_ftxui COMMAND ${Python3_EXECUTABLE} -B
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/large_files_smoke.py $<TARGET_FILE:preen> ftxui)
+            add_test(NAME tui_trash_locations_ftxui COMMAND ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/trash_locations_smoke.py $<TARGET_FILE:preen> ftxui)
         endif()
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)

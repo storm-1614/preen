@@ -51,6 +51,14 @@ public:
 using preen::terminal::draw_line;
 using preen::terminal::size_column;
 
+std::optional<fs::path> choose_trash_root(const fs::path& fallback) {
+    const auto roots = preen::discover_trash_roots();
+    if (roots.size() <= 1) {
+        return roots.empty() ? fallback : roots.front().root;
+    }
+    return preen::terminal::select_trash_root(roots);
+}
+
 class View {
 public:
     View(std::span<const DiskSource> sources, std::size_t start, bool overview)
@@ -190,7 +198,9 @@ private:
                 start_scan(root_);
             }
         } else if (source.category == DiskCategory::trash && !select_entry) {
-            preen::terminal::show_trash(source.root);
+            if (const auto root = choose_trash_root(source.root)) {
+                preen::terminal::show_trash(*root);
+            }
             start_scan(root_);
         } else if (source.category == DiskCategory::package_cache && !select_entry &&
                    preen::terminal::show_pacman_cleanup()) {
@@ -306,7 +316,16 @@ int run_ncurses(const std::optional<std::filesystem::path>& directory) {
         }
         const auto selected = choice->source;
         if (sources[selected].category == DiskCategory::trash) {
-            preen::terminal::show_trash(sources[selected].root);
+            const auto roots = preen::discover_trash_roots();
+            if (roots.size() > 1) {
+                while (const auto root = preen::terminal::select_trash_root(roots)) {
+                    preen::terminal::show_trash(*root);
+                }
+            } else if (roots.empty()) {
+                preen::terminal::show_trash(sources[selected].root);
+            } else {
+                preen::terminal::show_trash(roots.front().root);
+            }
             continue;
         }
         if (!View(sources, selected, true).run()) {

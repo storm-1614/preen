@@ -48,6 +48,48 @@ TrashPlan refresh_trash(const Root& path) {
 
 }  // namespace
 
+std::optional<std::filesystem::path> select_trash_root(std::span<const TrashRoot> roots) {
+    if (roots.empty()) {
+        return std::nullopt;
+    }
+    std::size_t cursor = 0;
+    for (;;) {
+        int height, width;
+        getmaxyx(stdscr, height, width);
+        erase();
+        draw_line(0, width, tr("trash.locations_title"), true);
+        if (height < 6 || width < 20) {
+            draw_line(0, width, tr("common.window_quit"));
+        } else {
+            draw_line(1, width, trf("trash.locations_summary", roots.size()));
+            const auto count = static_cast<std::size_t>(height - 3);
+            const auto first = cursor >= count ? cursor + 1 - count : 0;
+            for (std::size_t index = first; index < roots.size() && index - first < count; ++index) {
+                std::string line = roots[index].home
+                    ? std::string(tr("trash.location_home"))
+                    : trf("trash.location_volume", roots[index].mount.native());
+                line += "  ";
+                line += roots[index].root.native();
+                draw_line(2 + static_cast<int>(index - first), width, line, index == cursor);
+            }
+            draw_line(height - 1, width, tr("vim.trash.locations_keys"));
+        }
+        refresh();
+
+        const int key = getch();
+        if (key == 'q' || key == 'h' || key == 27 || key == KEY_BACKSPACE) {
+            return std::nullopt;
+        }
+        if ((key == KEY_UP || key == 'k') && cursor > 0) {
+            --cursor;
+        } else if ((key == KEY_DOWN || key == 'j') && cursor + 1 < roots.size()) {
+            ++cursor;
+        } else if (key == KEY_ENTER || key == '\r' || key == '\n' || key == 'l') {
+            return roots[cursor].root;
+        }
+    }
+}
+
 void show_trash(const Root& root) {
     auto plan = refresh_trash(root);
     std::vector<std::size_t> visible = filtered(plan, {});
@@ -77,7 +119,7 @@ void show_trash(const Root& root) {
         int height, width;
         getmaxyx(stdscr, height, width);
         erase();
-        draw_line(0, width, tr("trash.title"), true);
+        draw_line(0, width, std::string(tr("trash.title")) + "  " + root.native(), true);
         const auto rows = page == Page::list ? visible.size() :
                           page == Page::confirm ? pending.size() :
                           page == Page::issues ? plan.issues().size() :

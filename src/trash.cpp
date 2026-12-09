@@ -72,8 +72,17 @@ struct Directories {
     explicit operator bool() const { return static_cast<bool>(info); }
 };
 
+bool is_trash_directory(const fs::path& path) {
+    const auto owned_name = std::to_string(geteuid());
+    const auto name = path.filename().native();
+    if (name == "Trash" || name == ".Trash-" + owned_name) {
+        return true;
+    }
+    return path.parent_path().filename() == ".Trash" && name == owned_name;
+}
+
 Directories open_trash(const fs::path& path, std::vector<ScanIssue>& issues) {
-    if (!path.is_absolute() || path.filename() != "Trash" ||
+    if (!path.is_absolute() || !is_trash_directory(path) ||
         std::ranges::any_of(path, [](const auto& part) { return part == ".."; })) {
         detail::report(issues, path, EINVAL);
         return {};
