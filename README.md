@@ -58,7 +58,7 @@ FTXUI v6.1.9 from upstream at configure time. Configure with
 The blue title bar and yellow `FTXUI` badge distinguish the default interface;
 selected rows use a bright blue background, sizes are cyan, folders are yellow,
 status or result rows use green, yellow, and red, and the bottom key hints are
-bright white.
+bright white. Press `?` or `F1` for the localized key help; inside a text prompt use `F1`.
 
 | Key | Action |
 | --- | --- |
@@ -75,6 +75,7 @@ bright white.
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
+| `?` / `F1` | Open the localized key help |
 
 The original ncurses key bindings remain available with `--ui=ncurses` or
 `PREEN_TUI=ncurses`.

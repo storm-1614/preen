@@ -85,6 +85,11 @@ Element header_bar(std::string title) {
     return ftxui::hbox({left, ftxui::filler() | ftxui::bgcolor(ftxui::Color::Blue), badge});
 }
 
+Element section_bar(std::string text, int width) {
+    return ftxui::text(padded(" " + std::move(text) + " ", width)) | ftxui::bold |
+           ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::Cyan);
+}
+
 Element footer_line(std::string text, ftxui::Color color = ftxui::Color::White) {
     return ftxui::text(std::move(text)) | ftxui::color(color);
 }
@@ -184,6 +189,8 @@ public:
     virtual Transition OnEvent(const Event& event) = 0;
     virtual void OnResume(bool refresh) { (void)refresh; }
     virtual void OnPause() {}
+    [[nodiscard]] virtual bool is_help() const { return false; }
+    [[nodiscard]] virtual bool can_open_help() const { return true; }
 };
 
 class VimState {
@@ -1004,6 +1011,8 @@ public:
         : screen_(screen), root_(std::move(root)), plan_(preview_trash(root_)),
           visible_(preen::ui::filtered(plan_, {})) {}
 
+    [[nodiscard]] bool can_open_help() const override { return !prompt_active_; }
+
     Element Render() override {
         const auto size = view_size(screen_);
         const int height = size.height;
@@ -1711,6 +1720,200 @@ private:
     VimState vim_;
 };
 
+
+struct HelpEntry {
+    std::string keys;
+    std::string action;
+};
+
+struct HelpSection {
+    std::string title;
+    std::vector<HelpEntry> entries;
+};
+
+std::vector<HelpSection> help_sections() {
+    return {
+        {tr("help.section.common"), {
+            {"j / k", tr("help.action.move")},
+            {"gg / G", tr("help.action.jump")},
+            {"Ctrl-d / Ctrl-u", tr("help.action.half_page")},
+            {"Ctrl-f / Ctrl-b", tr("help.action.page")},
+            {"5j / 3k", tr("help.action.count")},
+            {"? / F1", tr("help.action.help")},
+            {"q", tr("help.action.quit")},
+        }},
+        {tr("help.section.overview"), {
+            {"Enter / l", tr("help.action.open")},
+            {"Large files", tr("help.action.large_files")},
+            {"Esc", tr("help.action.stop_scan")},
+            {"q", tr("help.action.quit")},
+        }},
+        {tr("help.section.browse"), {
+            {"Enter / l", tr("help.action.open")},
+            {"h / Backspace", tr("help.action.back")},
+            {"Tab", tr("help.action.switch")},
+            {"e", tr("help.action.issues")},
+            {"r", tr("help.action.rescan")},
+            {"Space", tr("help.action.cleanup")},
+            {"c", tr("help.action.cleanup")},
+        }},
+        {tr("help.section.cache"), {
+            {"Space", tr("help.action.select")},
+            {"a", tr("help.action.all")},
+            {"l / Enter", tr("help.action.open")},
+            {"h", tr("help.action.back")},
+            {"d", tr("help.action.confirm")},
+            {"y", tr("help.action.apply")},
+            {"e", tr("help.action.issues")},
+            {"q / Esc", tr("help.action.back")},
+        }},
+        {tr("help.section.pacman"), {
+            {"Space", tr("help.action.select")},
+            {"a", tr("help.action.all")},
+            {"l / Enter", tr("help.action.open")},
+            {"[ / ]", tr("help.action.retention")},
+            {"d", tr("help.action.confirm")},
+            {"y", tr("help.action.apply")},
+            {"h", tr("help.action.back")},
+            {"q", tr("help.action.quit")},
+        }},
+        {tr("help.section.trash"), {
+            {"Enter / l", tr("help.action.open")},
+            {"Space", tr("help.action.select")},
+            {"a", tr("help.action.all")},
+            {"/", tr("help.action.search")},
+            {"e", tr("help.action.issues")},
+            {"D", tr("help.action.age")},
+            {"E", tr("help.action.empty")},
+            {"d", tr("help.action.delete")},
+            {"r", tr("help.action.restore")},
+            {"y", tr("help.action.apply")},
+            {"h / q", tr("help.action.back")},
+        }},
+        {tr("help.section.large"), {
+            {"[ / ]", tr("help.action.threshold")},
+            {"/", tr("help.action.filter")},
+            {"e", tr("help.action.issues")},
+            {"r", tr("help.action.rescan")},
+            {"Enter / l", tr("help.action.open")},
+            {"q / h / Esc", tr("help.action.back")},
+        }},
+        {tr("help.section.journal"), {
+            {"[ / ] or j / k", tr("help.action.retention_days")},
+            {"d", tr("help.action.confirm")},
+            {"y", tr("help.action.apply")},
+            {"h / Esc", tr("help.action.back")},
+            {"q", tr("help.action.quit")},
+        }},
+        {tr("help.section.prompt"), {
+            {"Enter", tr("help.action.accept")},
+            {"Esc", tr("help.action.cancel")},
+            {"Backspace", tr("help.action.delete_char")},
+            {"F1", tr("help.action.help")},
+        }},
+    };
+}
+
+struct HelpLine {
+    bool section = false;
+    std::string text;
+    std::string keys;
+    std::string action;
+};
+
+std::vector<HelpLine> build_help_lines() {
+    std::vector<HelpLine> lines;
+    for (const auto& section : help_sections()) {
+        if (!lines.empty()) {
+            lines.push_back({});
+        }
+        lines.push_back({true, section.title, {}, {}});
+        for (const auto& entry : section.entries) {
+            lines.push_back({false, {}, entry.keys, entry.action});
+        }
+    }
+    return lines;
+}
+
+class HelpScreen final : public Screen {
+public:
+    explicit HelpScreen(ftxui::ScreenInteractive& screen)
+        : screen_(screen), lines_(build_help_lines()) {}
+
+    [[nodiscard]] bool is_help() const override { return true; }
+    [[nodiscard]] bool can_open_help() const override { return false; }
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("help.title")));
+        if (height < 6) {
+            lines.push_back(footer_notice(tr("common.window_back")));
+            return ftxui::vbox(std::move(lines));
+        }
+        lines.push_back(footer_hint(tr("help.subtitle")));
+
+        const int capacity = page_capacity(height, 3);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto total = lines_.size();
+        const auto max_offset = total > visible ? total - visible : 0;
+        offset_ = std::min(offset_, max_offset);
+
+        std::vector<Element> body;
+        for (std::size_t i = offset_; i < total && i - offset_ < visible; ++i) {
+            const auto& line = lines_[i];
+            if (line.section) {
+                body.push_back(section_bar(line.text, size.width));
+            } else if (line.keys.empty()) {
+                body.push_back(blank_line());
+            } else {
+                body.push_back(ftxui::hbox({
+                    ftxui::text(padded(line.keys, 24)) | ftxui::bold |
+                        ftxui::color(ftxui::Color::YellowLight),
+                    ftxui::text(line.action) | ftxui::color(ftxui::Color::White),
+                    ftxui::filler(),
+                }));
+            }
+        }
+        lines.push_back(flex_rows(std::move(body)));
+        lines.push_back(footer_line(tr("help.keys")));
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        if (event == Event::Escape || event == Event::F1 || is_char(event, "q") ||
+            is_char(event, "?") || is_char(event, "h")) {
+            return Transition::pop(false);
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                const int capacity = page_capacity(view_size(screen_).height, 3);
+                apply_motion(offset_, static_cast<int>(lines_.size()), capacity, motion);
+                const auto visible = static_cast<std::size_t>(capacity);
+                const auto max_offset = lines_.size() > visible ? lines_.size() - visible : 0;
+                offset_ = std::min(offset_, max_offset);
+            }
+            return {};
+        }
+        return {};
+    }
+
+private:
+    ftxui::ScreenInteractive& screen_;
+    std::vector<HelpLine> lines_;
+    std::size_t offset_ = 0;
+    VimState vim_;
+};
+
 class App {
 public:
     explicit App(ftxui::ScreenInteractive& screen) : screen_(screen) {}
@@ -1732,6 +1935,16 @@ public:
             if (stack_.empty()) {
                 return true;
             }
+            if (!stack_.back()->is_help()) {
+                if (event == Event::F1) {
+                    open_help();
+                    return true;
+                }
+                if (is_char(event, "?") && stack_.back()->can_open_help()) {
+                    open_help();
+                    return true;
+                }
+            }
             auto transition = stack_.back()->OnEvent(event);
             apply(std::move(transition));
             return true;
@@ -1747,6 +1960,12 @@ public:
     }
 
 private:
+    void open_help() {
+        stack_.back()->OnPause();
+        stack_.push_back(std::make_unique<HelpScreen>(screen_));
+        stack_.back()->OnResume(false);
+    }
+
     void apply(Transition transition) {
         switch (transition.kind) {
         case Transition::Kind::none:
@@ -1766,6 +1985,9 @@ private:
             }
             stack_.pop_back();
             stack_.back()->OnResume(transition.refresh_parent);
+            // Let a screen that kept a background scan running while another
+            // screen was open consume its completion.
+            screen_.PostEvent(Event::Custom);
             break;
         }
     }

@@ -67,6 +67,61 @@ def navigation(binary, root):
         os.close(master)
 
 
+def help_page(binary, root, language):
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment(PREEN_LANG=language)
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    title = "键位帮助".encode() if language == "zh-CN" else b"Keyboard help"
+    try:
+        expect_output(master, b"root-file")
+        os.write(master, b"?")
+        expect_output(master, title)
+        os.write(master, b"G")
+        expect_output(master, "搜索和筛选输入".encode() if language == "zh-CN" else b"Search and filter prompts")
+        os.write(master, b"q")
+        expect_output(master, b"root-file")
+        os.write(master, b"\x1bOP")
+        expect_output(master, title)
+        os.write(master, b"q")
+        expect_output(master, b"root-file")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def help_prompt(binary, root):
+    trash_root = root / "Trash"
+    (trash_root / "files").mkdir(parents=True)
+    (trash_root / "info").mkdir()
+    cache = root / "cache"
+    cache.mkdir()
+    (trash_root / "files" / "example").write_text("example")
+    (trash_root / "info" / "example.trashinfo").write_text(
+        f"[Trash Info]\nPath={root}/example\nDeletionDate=2026-01-01T00:00:00\n"
+    )
+    environment = base_environment(XDG_DATA_HOME=str(root), XDG_CACHE_HOME=str(cache))
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary], environment)
+    try:
+        expect_output(master, b"Home trash")
+        os.write(master, b"jjjjjjjj\r")
+        expect_output(master, b"Newest deletions first")
+        os.write(master, b"/")
+        expect_output(master, b"Search file name or original path")
+        os.write(master, b"?\r")
+        expect_output(master, b"Search: ?")
+        os.write(master, b"qq")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
 def colors(binary, root):
     (root / "root-file").write_bytes(b"x")
     master, process = open_terminal(
@@ -316,6 +371,12 @@ def main():
             colors(binary, root)
         elif mode == "default":
             default(binary, root)
+        elif mode == "help":
+            help_page(binary, root, "en")
+        elif mode == "help_zh":
+            help_page(binary, root, "zh-CN")
+        elif mode == "help_prompt":
+            help_prompt(binary, root)
         elif mode == "environment":
             environment(binary, root)
         elif mode == "vim_motion":
