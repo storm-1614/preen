@@ -1,6 +1,7 @@
 #include "preen/cache_cleanup.hpp"
 #include "preen/disk_sources.hpp"
 #include "preen/i18n.hpp"
+#include "preen/journal_cleanup.hpp"
 #include "preen/pacman_cleanup.hpp"
 #include "preen/scan.hpp"
 #include "preen/trash.hpp"
@@ -18,6 +19,7 @@
 #include <ftxui/screen/terminal.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -1315,6 +1317,223 @@ private:
     std::string prompt_text_;
 };
 
+class JournalCleanupScreen final : public Screen {
+public:
+    JournalCleanupScreen(ftxui::ScreenInteractive& screen, fs::path journal_root,
+                         JournalRunner runner = run_journal_command)
+        : screen_(screen), journal_root_(std::move(journal_root)), runner_(std::move(runner)),
+          plan_(preview_journal(journal_root_, {days()}, runner_)) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        const int width = size.width;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (height < 10) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(trf("journal.title", days())));
+        if (page_ == Page::report) {
+            if (report_->state == JournalCleanupState::failed) {
+                lines.push_back(footer_notice(trf("journal.error", report_->error)));
+            } else {
+                const auto freed = report_->before_bytes > report_->after_bytes ?
+                                       report_->before_bytes - report_->after_bytes : 0;
+                lines.push_back(footer_line(
+                    trf("journal.result", preen::format_bytes(report_->before_bytes),
+                        preen::format_bytes(report_->after_bytes), preen::format_bytes(freed)),
+                    ftxui::Color::GreenLight));
+                if (report_->state == JournalCleanupState::nothing_to_do) {
+                    lines.push_back(footer_line(tr("journal.nothing"), ftxui::Color::Yellow));
+                }
+                lines.push_back(!report_->error.empty() ?
+                    footer_notice(trf("journal.error", report_->error)) :
+                    footer_hint(tr("journal.exited")));
+            }
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("common.back")));
+            return ftxui::vbox(std::move(lines));
+        }
+        if (!plan_.error.empty()) {
+            lines.push_back(footer_notice(plan_.error));
+            lines.push_back(ftxui::filler());
+            lines.push_back(footer_line(tr("common.back")));
+            return ftxui::vbox(std::move(lines));
+        }
+
+        lines.push_back(footer_hint(trf("journal.usage", preen::format_bytes(plan_.usage_bytes),
+                                        preen::format_bytes(plan_.estimated_bytes))));
+        lines.push_back(footer_line(trf("journal.policy", days()), ftxui::Color::Cyan));
+        if (page_ == Page::confirmation) {
+            lines.push_back(footer_line(
+                trf("journal.confirm_summary", plan_.files.size(),
+                    preen::format_bytes(plan_.estimated_bytes), days()),
+                ftxui::Color::Yellow));
+            lines.push_back(footer_line(tr("journal.auth"), ftxui::Color::Yellow));
+        } else {
+            lines.push_back(footer_hint(tr("journal.scope")));
+            lines.push_back(plan_.files.empty() ?
+                footer_line(trf("journal.none_older", days()), ftxui::Color::Yellow) :
+                footer_hint(trf("journal.files", plan_.files.size(), days(),
+                                preen::format_bytes(plan_.estimated_bytes))));
+        }
+        lines.push_back(footer_line(tr("journal.columns"), ftxui::Color::Cyan));
+
+        const int reserved = page_ == Page::confirmation ? 7 : 8;
+        const auto capacity = page_capacity(height, reserved);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
+        std::vector<Element> rows;
+        for (std::size_t index = first;
+             index < plan_.files.size() && index - first < visible; ++index) {
+            const auto& file = plan_.files[index];
+            rows.push_back(list_row(preen::ui::time_column(file.modified_at) + "  ",
+                                    preen::ui::size_column(file.bytes),
+                                    file.path.filename().native(), index == current_,
+                                    ftxui::Color::White));
+        }
+        lines.push_back(flex_rows(std::move(rows)));
+        if (page_ == Page::confirmation) {
+            lines.push_back(action_bar(tr("journal.confirm_keys"), width));
+        } else {
+            lines.push_back(!notice_.empty() ? footer_notice(notice_) :
+                                              footer_hint(tr("journal.keys")));
+            lines.push_back(footer_line(tr("journal.back")));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        if (is_char(event, "q")) {
+            return Transition::pop(executed_);
+        }
+        if (event == Event::Escape || is_char(event, "h")) {
+            if (page_ == Page::confirmation) {
+                page_ = Page::policy;
+                notice_.clear();
+            } else {
+                return Transition::pop(executed_);
+            }
+            return {};
+        }
+        if (page_ == Page::confirmation) {
+            if (is_char(event, "y") && !plan_.files.empty()) {
+                report_ = clean_journal(plan_, terminal_runner());
+                page_ = Page::report;
+                executed_ = true;
+                notice_.clear();
+                return {};
+            }
+            auto motion = vim_.feed(event);
+            if (motion.handled && motion.kind != VimState::Kind::none) {
+                apply_motion(current_, static_cast<int>(plan_.files.size()),
+                             page_capacity(view_size(screen_).height, 7), motion);
+            }
+            return {};
+        }
+        if (page_ == Page::report || !plan_.error.empty()) {
+            return {};
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(current_, static_cast<int>(plan_.files.size()),
+                             page_capacity(view_size(screen_).height, 8), motion);
+            }
+            return {};
+        }
+        if (is_char(event, "[")) {
+            change_retention(-1);
+        } else if (is_char(event, "]")) {
+            change_retention(1);
+        } else if (is_char(event, "d")) {
+            if (plan_.files.empty()) {
+                notice_ = tr("journal.nothing");
+            } else {
+                page_ = Page::confirmation;
+                current_ = 0;
+                notice_.clear();
+            }
+        }
+        return {};
+    }
+
+private:
+    enum class Page { policy, confirmation, report };
+
+    static constexpr std::array<unsigned, 9> kRetentionDays{1, 3, 7, 14, 30, 60, 90, 180, 365};
+
+    [[nodiscard]] unsigned days() const { return kRetentionDays[retention_index_]; }
+
+    [[nodiscard]] std::size_t retention_index(unsigned days) const {
+        std::size_t best = 0;
+        for (std::size_t index = 0; index < kRetentionDays.size(); ++index) {
+            if (kRetentionDays[index] <= days) {
+                best = index;
+            }
+        }
+        return best;
+    }
+
+    void change_retention(int delta) {
+        const auto target = delta < 0 ?
+            (retention_index_ == 0 ? retention_index_ : retention_index_ - 1) :
+            std::min(retention_index_ + 1, kRetentionDays.size() - 1);
+        if (target == retention_index_) {
+            return;
+        }
+        retention_index_ = target;
+        plan_ = preview_journal(journal_root_, {days()}, runner_);
+        current_ = 0;
+        page_ = Page::policy;
+        notice_.clear();
+    }
+
+    JournalRunner terminal_runner() {
+        return [this](std::span<const std::string> arguments, bool interactive) {
+            if (!interactive) {
+                return runner_(arguments, false);
+            }
+            executed_ = true;
+            CommandOutput result{};
+            auto restored = screen_.WithRestoredIO([&] {
+                result = runner_(arguments, true);
+                if (result.status != 0) {
+                    std::fputs(tr("journal.return_after_failure").c_str(), stderr);
+                    std::fputc('\n', stderr);
+                    std::fflush(stderr);
+                    int key;
+                    do {
+                        key = std::getchar();
+                    } while (key != '\n' && key != EOF);
+                }
+            });
+            restored();
+            return result;
+        };
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    fs::path journal_root_;
+    JournalRunner runner_;
+    // Declared before plan_: its initializer calls days().
+    std::size_t retention_index_ = 4;
+    JournalPlan plan_;
+    std::optional<JournalCleanupReport> report_;
+    std::size_t current_ = 0;
+    Page page_ = Page::policy;
+    bool executed_ = false;
+    std::string notice_;
+    VimState vim_;
+};
+
 class BrowseScreen final : public Screen {
 public:
     BrowseScreen(ftxui::ScreenInteractive& screen, const std::vector<DiskSource>& sources,
@@ -1393,6 +1612,8 @@ public:
             hint = tr("trash.open_hint");
         } else if (sources_[source_].category == DiskCategory::package_cache) {
             hint = tr("scan.pacman_hint");
+        } else if (sources_[source_].category == DiskCategory::system_logs) {
+            hint = tr("journal.open_hint");
         }
         lines.push_back(flex_rows(std::move(row_elements)));
         lines.push_back(!notice_.empty() ? footer_notice(notice_) :
@@ -1514,6 +1735,10 @@ private:
         }
         if (source.category == DiskCategory::package_cache && !select_entry) {
             return Transition::push(std::make_unique<PacmanCleanupScreen>(screen_));
+        }
+        if (source.category == DiskCategory::system_logs && !select_entry) {
+            return Transition::push(std::make_unique<JournalCleanupScreen>(
+                screen_, source.root / "journal"));
         }
         return {};
     }

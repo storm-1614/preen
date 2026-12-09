@@ -195,6 +195,9 @@ private:
         } else if (source.category == DiskCategory::package_cache && !select_entry &&
                    preen::terminal::show_pacman_cleanup()) {
             start_scan(root_);
+        } else if (source.category == DiskCategory::system_logs && !select_entry &&
+                   preen::terminal::show_journal_cleanup(source.root / "journal")) {
+            start_scan(root_);
         }
     }
 
@@ -255,6 +258,8 @@ private:
                 hint = tr("trash.open_hint");
             } else if (sources_[source_].category == DiskCategory::package_cache) {
                 hint = tr("scan.pacman_hint");
+            } else if (sources_[source_].category == DiskCategory::system_logs) {
+                hint = tr("journal.open_hint");
             }
             draw_line(height - 2, width, notice_.empty() ? hint : notice_);
             draw_line(height - 1, width, tr("scan.keys"));

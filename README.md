@@ -6,9 +6,10 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Features
 
-- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, and your home trash. System logs and temporary files are available for read-only inspection.
+- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, and your home trash. Temporary files are available for read-only inspection.
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
+- **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. Other files under `/var/log` stay read-only. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 - **Home trash.** Browse the newest deletions, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
 - **Editable rules.** Add or change TOML rules and restart the app to load them. The interface shows disk usage separately from the estimated space a cleanup can reclaim.
 
@@ -22,7 +23,7 @@ On Arch Linux, install the build dependencies:
 sudo pacman -S --needed base-devel cmake ninja ncurses tomlplusplus
 ```
 
-Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. Launch preen itself as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
+Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install, and also authenticates through `sudo`. Launch preen itself as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
 
 From the repository root:
 
@@ -70,7 +71,7 @@ bright white. Press `?` or `F1` for the localized key help; inside a text prompt
 | `Enter` / `l` | Open a category, directory, file details, or a package's candidate list |
 | `Space` | Select a marked item or toggle a cleanup candidate |
 | `a` | Select all or clear the current list |
-| `c` | Open cleanup preview in the application or Pacman cache view |
+| `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
 | `[` / `]` | Lower or raise the retention count in Pacman cleanup |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
@@ -84,13 +85,19 @@ The original ncurses key bindings remain available with `--ui=ncurses` or
 | --- | --- |
 | `Enter` | Open a category, directory, file details, or a package's candidate list |
 | `Space` | Select a marked item or toggle a cleanup candidate |
-| `c` | Open cleanup preview in the application or Pacman cache view |
+| `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
 | `[` / `]` | Lower or raise the retention count in Pacman cleanup |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
 
 Selecting a folder selects only files matched by a cleanup rule. For application caches, preen checks file identity again before deletion and reports removed, skipped, and failed items. Pacman candidates are checked again before execution; a changed preview requires another confirmation.
+
+### System logs
+
+Open **System logs** from the storage overview and press `c` to preview journal cleanup. Use `[` / `]` to choose how many days of journal entries to keep, and `j` / `k` to scroll the list of archived journal files that match the policy. Each row shows the file's modification time and size; the confirmation screen repeats the file count and total size. Press `d` to review and `y` to confirm; `sudo` asks for authentication in the terminal. The report shows journal usage before and after the vacuum.
+
+The preview lists archived `*.journal` files older than the cutoff. The active journal and `/var/log` files outside the systemd journal are left untouched, and `journalctl` remains the authority on what is removed. Press `h` or `q` to return to the log browser.
 
 ### Home trash
 
@@ -118,7 +125,8 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [ ] Add large-file discovery with size-ranked results and path filters.
 - [ ] Add a Qt GUI with a Filelight-style interactive disk usage view.
 - [x] Broaden application and development cache coverage.
-- [ ] Add cleanup policies for logs and temporary files.
+- [x] Add a journald retention policy for system logs.
+- [ ] Add cleanup policies for temporary files.
 - [ ] Support trash on other mounted volumes, cross-device restore, and restore to an alternative destination.
 - [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.
 - [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.

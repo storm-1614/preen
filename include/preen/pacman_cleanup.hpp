@@ -1,5 +1,7 @@
 #pragma once
 
+#include "preen/command.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -8,11 +10,6 @@
 #include <vector>
 
 namespace preen {
-
-struct CommandOutput {
-    int status;
-    std::string output;
-};
 
 using PacmanRunner = std::function<CommandOutput(std::span<const std::string> arguments, bool interactive)>;
 

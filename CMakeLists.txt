@@ -7,7 +7,17 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate the compilation databa
 
 find_package(tomlplusplus CONFIG REQUIRED)
 
-add_library(preen_core src/scan.cpp src/cache_cleanup.cpp src/pacman_cleanup.cpp src/byte_size.cpp src/disk_sources.cpp src/cleanup_rules.cpp src/i18n.cpp src/trash.cpp)
+add_library(preen_core
+    src/scan.cpp
+    src/cache_cleanup.cpp
+    src/pacman_cleanup.cpp
+    src/journal_cleanup.cpp
+    src/process.cpp
+    src/byte_size.cpp
+    src/disk_sources.cpp
+    src/cleanup_rules.cpp
+    src/i18n.cpp
+    src/trash.cpp)
 target_include_directories(preen_core PUBLIC include)
 target_compile_features(preen_core PUBLIC cxx_std_20)
 target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus)
@@ -25,7 +35,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/overview_view.cpp src/trash_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/journal_view.cpp src/overview_view.cpp src/trash_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -75,6 +85,9 @@ if(BUILD_TESTING)
     add_executable(pacman_test tests/pacman_test.cpp)
     target_link_libraries(pacman_test PRIVATE preen_core)
     add_test(NAME pacman_cleanup COMMAND pacman_test)
+    add_executable(journal_test tests/journal_test.cpp)
+    target_link_libraries(journal_test PRIVATE preen_core)
+    add_test(NAME journal_cleanup COMMAND journal_test)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME tui_trash_age_cleanup COMMAND ${Python3_EXECUTABLE} -B
@@ -86,6 +99,11 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test>)
         add_test(NAME pacman_terminal_authorization_english COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test> english)
+        add_executable(journal_view_test tests/journal_view_test.cpp src/journal_view.cpp)
+        target_include_directories(journal_view_test PRIVATE src)
+        target_link_libraries(journal_view_test PRIVATE preen_core PkgConfig::NCURSESW)
+        add_test(NAME journal_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/journal_auth_smoke.py $<TARGET_FILE:journal_view_test>)
         add_test(NAME tui_navigation COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen>)
         add_test(NAME tui_thumbnail_cleanup COMMAND ${Python3_EXECUTABLE}

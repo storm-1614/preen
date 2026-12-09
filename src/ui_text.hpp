@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <string>
 #include <string_view>
 
@@ -19,6 +20,18 @@ inline std::string size_column(std::uint64_t bytes) {
         text.insert(0, width - text.size(), ' ');
     }
     return text;
+}
+
+inline std::string time_column(std::time_t time) {
+    std::tm local{};
+    if (localtime_r(&time, &local) == nullptr) {
+        return {};
+    }
+    char buffer[32];
+    if (std::strftime(buffer, sizeof buffer, "%Y-%m-%d %H:%M", &local) == 0) {
+        return {};
+    }
+    return buffer;
 }
 
 inline std::string_view source_label(DiskCategory category) {

@@ -2,6 +2,7 @@
 
 #include "preen/disk_sources.hpp"
 #include "preen/i18n.hpp"
+#include "preen/journal_cleanup.hpp"
 #include "preen/byte_size.hpp"
 #include "ui_text.hpp"
 
@@ -64,6 +65,9 @@ void show_file_details(const std::filesystem::path& path, const std::filesystem:
                                            const std::filesystem::path& focus, bool select_focus);
 
 [[nodiscard]] bool show_pacman_cleanup(const PacmanRunner& runner = run_pacman_command);
+
+[[nodiscard]] bool show_journal_cleanup(const std::filesystem::path& journal_root,
+                                        const JournalRunner& runner = run_journal_command);
 
 void show_trash(const std::filesystem::path& root);
 
