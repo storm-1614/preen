@@ -1,0 +1,11 @@
+version = 1
+type = "log_files"
+id = "log-fail2ban"
+label = "Fail2ban log"
+root = "/var/log"
+files = ['fail2ban\.log', 'fail2ban\.log\.[0-9]+']
+timestamp = '^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})'
+timestamp_format = "%Y-%m-%d %H:%M:%S"
+
+[labels]
+zh = "Fail2ban 日志"

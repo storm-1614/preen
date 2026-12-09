@@ -121,6 +121,96 @@ std::string checked_required_file(const toml::table& table, const fs::path& sour
     return required_file;
 }
 
+fs::path parse_log_root(const toml::table& table, const fs::path& source) {
+    const auto text = string_field(table, source, "root");
+    const fs::path path(text);
+    if (!path.is_absolute() || path == path.root_path() || text.ends_with('/') ||
+        text.find("//") != text.npos ||
+        std::ranges::any_of(path, [](const auto& component) {
+            return component.empty() || component == "." || component == "..";
+        })) {
+        invalid(source, tr("rules.log_root"));
+    }
+    return path.lexically_normal();
+}
+
+std::vector<std::regex> parse_log_files(const toml::table& table, const fs::path& source) {
+    const auto* patterns = table["files"].as_array();
+    if (!patterns || patterns->empty()) {
+        invalid(source, tr("rules.log_files"));
+    }
+    std::vector<std::regex> files;
+    for (const auto& pattern : *patterns) {
+        const auto text = pattern.value<std::string>();
+        if (!text || text->empty() || text->find('\0') != std::string::npos) {
+            invalid(source, tr("rules.log_files"));
+        }
+        (void)relative_path(*text, source, "files");
+        files.push_back(checked_regex(*text, source, "files"));
+    }
+    return files;
+}
+
+bool supported_timestamp_format(std::string_view format) {
+    if (format.empty() || format.size() > 64 || format.find('\0') != std::string_view::npos ||
+        format.find('%') == std::string_view::npos) {
+        return false;
+    }
+    for (std::size_t index = 0; index < format.size(); ++index) {
+        if (format[index] != '%') {
+            continue;
+        }
+        if (++index >= format.size()) {
+            return false;
+        }
+        switch (format[index]) {
+        case '%':
+        case 'Y':
+        case 'y':
+        case 'm':
+        case 'd':
+        case 'e':
+        case 'H':
+        case 'M':
+        case 'S':
+        case 'a':
+        case 'b':
+        case 'B':
+        case 'z':
+        case 'F':
+        case 'T':
+        case 'R':
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+LogFileRule parse_log_rule(const toml::table& table, const fs::path& source) {
+    check_keys(table, source, {"version", "type", "id", "label", "root", "files", "timestamp",
+                               "timestamp_format", "labels"});
+    LogFileRule rule;
+    rule.id = string_field(table, source, "id");
+    rule.label = localized_label(table, source);
+    rule.root = parse_log_root(table, source);
+    rule.files = parse_log_files(table, source);
+    rule.timestamp = checked_regex(string_field(table, source, "timestamp"), source, "timestamp");
+    if (rule.timestamp.mark_count() != 1) {
+        invalid(source, tr("rules.log_timestamp"));
+    }
+    rule.timestamp_format = string_field(table, source, "timestamp_format");
+    if (!supported_timestamp_format(rule.timestamp_format)) {
+        invalid(source, tr("rules.log_format"));
+    }
+    rule.yearless = rule.timestamp_format.find("%Y") == std::string::npos &&
+                    rule.timestamp_format.find("%y") == std::string::npos &&
+                    rule.timestamp_format.find("%F") == std::string::npos;
+    rule.has_zone = rule.timestamp_format.find("%z") != std::string::npos;
+    return rule;
+}
+
 std::vector<std::string> parse_keep(const toml::table& table, const fs::path& source) {
     const auto field = table["keep"];
     if (!field) {
@@ -226,6 +316,12 @@ CleanupRules load_cleanup_rules(const fs::path& directory) {
                 invalid(source, trf("rules.duplicate_id", rule.id));
             }
             result.directories.push_back(std::move(rule));
+        } else if (type == "log_files") {
+            auto rule = parse_log_rule(table, source);
+            if (!ids.insert(rule.id).second) {
+                invalid(source, trf("rules.duplicate_id", rule.id));
+            }
+            result.logs.push_back(std::move(rule));
         } else if (type == "pacman") {
             check_keys(table, source, {"version", "type", "keep"});
             const auto keep = table["keep"].value_exact<std::int64_t>();
@@ -245,12 +341,21 @@ CleanupRules load_cleanup_rules(const fs::path& directory) {
     return result;
 }
 
+fs::path default_rules_directory() {
+    if (const auto* override_dir = std::getenv("PREEN_RULES_DIR");
+        override_dir != nullptr && *override_dir != '\0') {
+        std::error_code error;
+        auto path = fs::absolute(override_dir, error);
+        if (!error) {
+            return path;
+        }
+    }
+    return PREEN_RULES_DIR;
+}
+
 const CleanupRules& default_cleanup_rules() {
     static const auto rules = [] {
-        if (const auto* override_dir = std::getenv("PREEN_RULES_DIR"); override_dir != nullptr) {
-            return load_cleanup_rules(override_dir);
-        }
-        return load_cleanup_rules(PREEN_RULES_DIR);
+        return load_cleanup_rules(default_rules_directory());
     }();
     return rules;
 }

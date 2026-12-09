@@ -11,7 +11,7 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **Installed software and disuse candidates.** Open **Installed software** from the storage overview to inspect explicitly installed packages, their installed size, and the latest access time found on their usage-relevant files. Packages unused for at least the selected period (90, 180, 365, or 730 days) can be reviewed and removed one by one. Every removal runs `sudo` and the fixed command `pacman -R`; dependencies are not removed, and Pacman preserves modified configuration files as `.pacsave`.
-- **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. Other files under `/var/log` stay read-only. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
+- **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. A second mode applies rule-matched, line-oriented logs under `/var/log` (Pacman, syslog, authentication, dpkg, fail2ban, Nginx/Apache, CUPS) and removes only the lines older than the chosen retention in place. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 - **Trash.** Browse the home trash or a trash on any mounted volume, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
 - **Editable rules.** Add or change TOML rules and restart the app to load them. The interface shows disk usage separately from the estimated space a cleanup can reclaim.
 
@@ -25,7 +25,7 @@ On Arch Linux, install the build dependencies:
 sudo pacman -S --needed base-devel cmake ninja ncurses sqlite tomlplusplus
 ```
 
-Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install, and also authenticates through `sudo`. Installed-software removal uses `sudo` and `pacman -R`; preen never runs those privileged commands itself. Launch preen as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
+Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install. Rules that rewrite protected files use `sudo` with the narrow `preen-log-helper` binary built alongside preen; run preen from its build tree or install the helper at `/usr/lib/preen/preen-log-helper`. Installed-software removal uses `sudo` and `pacman -R`; preen never runs those privileged commands itself. Launch preen as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
 
 From the repository root:
 
@@ -85,7 +85,7 @@ and `s` toggles size/name sorting.
 | `n` / `N` | Jump to the next / previous match |
 | `s` | Toggle sorting by size or name |
 | `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
-| `[` / `]` | Lower or raise the retention count in Pacman cleanup, the large-file threshold, or the unused-package period |
+| `[` / `]` | Lower or raise the retention count in Pacman or log cleanup, the large-file threshold, or the unused-package period |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
@@ -100,7 +100,7 @@ The original ncurses key bindings remain available with `--ui=ncurses` or
 | `Enter` | Open a category, directory, file details, or a package's candidate list |
 | `Space` | Select a marked item or toggle a cleanup candidate |
 | `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
-| `[` / `]` | Lower or raise the retention count in Pacman cleanup, the large-file threshold, or the unused-package period |
+| `[` / `]` | Lower or raise the retention count in Pacman or log cleanup, the large-file threshold, or the unused-package period |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
@@ -123,9 +123,12 @@ Press `d` to review the exact package list, then `y` to authenticate with `sudo`
 
 ### System logs
 
-Open **System logs** from the storage overview and press `c` to preview journal cleanup. Use `[` / `]` to choose how many days of journal entries to keep, and `j` / `k` to scroll the list of archived journal files that match the policy. Each row shows the file's modification time and size; the confirmation screen repeats the file count and total size. Press `d` to review and `y` to confirm; `sudo` asks for authentication in the terminal. The report shows journal usage before and after the vacuum.
+Open **System logs** from the storage overview and press `c` to choose a cleanup mode:
 
-The preview lists archived `*.journal` files older than the cutoff. The active journal and `/var/log` files outside the systemd journal are left untouched, and `journalctl` remains the authority on what is removed. Press `h` or `q` to return to the log browser.
+- **systemd journal** previews and vacuums archived journal files through `journalctl`. Use `[` / `]` to choose how many days of journal entries to keep, and `j` / `k` to scroll the list of archived journal files that match the policy. Each row shows the file's modification time and size; the confirmation screen repeats the file count and total size. Press `d` to review and `y` to confirm; `sudo` asks for authentication in the terminal. The report shows journal usage before and after the vacuum.
+- **Log files (rule-based)** lists files under `/var/log` matched by the `log_files` rules. It parses each line's timestamp and removes only the prefix older than the chosen retention. The file's inode, owner, mode, and leading non-timestamp header are preserved; compressed rotations and journald files are skipped. Select the mode with `j` / `k`, open it with `Enter`, change the retention with `[` / `]`, then press `d` and `y`. Files writable by your user are truncated directly; protected files use `sudo` and `preen-log-helper`.
+
+The journal estimate counts archived `*.journal` files older than the cutoff. The rule-based estimate counts the old prefixes it can parse, and execution rechecks every file before truncating. Files outside the matched rules are left untouched. Press `h` or `q` to return.
 
 ### Trash
 
@@ -156,6 +159,7 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [ ] Add a Qt GUI with a Filelight-style interactive disk usage view.
 - [x] Broaden application and development cache coverage.
 - [x] Add a journald retention policy for system logs.
+- [x] Add rule-based in-place truncation of old lines in `/var/log` files.
 - [ ] Add cleanup policies for temporary files.
 - [ ] Support cross-device restore and restore to an alternative destination.
 - [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.

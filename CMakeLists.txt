@@ -15,6 +15,7 @@ add_library(preen_core
     src/pacman_cleanup.cpp
     src/installed_packages.cpp
     src/journal_cleanup.cpp
+    src/log_cleanup.cpp
     src/process.cpp
     src/byte_size.cpp
     src/disk_sources.cpp
@@ -29,6 +30,10 @@ target_compile_definitions(preen_core PRIVATE
     PREEN_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
 target_compile_options(preen_core PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(preen-log-helper src/log_helper.cpp)
+target_link_libraries(preen-log-helper PRIVATE preen_core)
+target_compile_options(preen-log-helper PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(preen-scan src/main.cpp)
 target_link_libraries(preen-scan PRIVATE preen_core)
 target_compile_options(preen-scan PRIVATE -Wall -Wextra -Wpedantic)
@@ -38,7 +43,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -100,6 +105,10 @@ if(BUILD_TESTING)
     add_executable(journal_test tests/journal_test.cpp)
     target_link_libraries(journal_test PRIVATE preen_core)
     add_test(NAME journal_cleanup COMMAND journal_test)
+    add_executable(log_cleanup_test tests/log_cleanup_test.cpp)
+    target_link_libraries(log_cleanup_test PRIVATE preen_core)
+    add_test(NAME log_cleanup COMMAND log_cleanup_test)
+    set_tests_properties(log_cleanup PROPERTIES ENVIRONMENT "TZ=UTC")
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME tui_trash_age_cleanup COMMAND ${Python3_EXECUTABLE} -B
@@ -125,6 +134,11 @@ if(BUILD_TESTING)
         target_link_libraries(journal_view_test PRIVATE preen_core PkgConfig::NCURSESW)
         add_test(NAME journal_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/journal_auth_smoke.py $<TARGET_FILE:journal_view_test>)
+        add_executable(log_view_test tests/log_view_test.cpp src/log_view.cpp src/journal_view.cpp)
+        target_include_directories(log_view_test PRIVATE src)
+        target_link_libraries(log_view_test PRIVATE preen_core PkgConfig::NCURSESW)
+        add_test(NAME log_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/log_auth_smoke.py $<TARGET_FILE:log_view_test>)
         add_test(NAME tui_navigation COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen>)
         add_test(NAME tui_thumbnail_cleanup COMMAND ${Python3_EXECUTABLE}
@@ -148,7 +162,7 @@ if(BUILD_TESTING)
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)
-            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt theme theme_cli filter_browse filter_cache navigation vim_motion cleanup yay_directory trash)
+            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt theme theme_cli filter_browse filter_cache navigation vim_motion cleanup yay_directory trash system_logs)
                 add_test(NAME tui_ftxui_${ftxui_mode} COMMAND ${Python3_EXECUTABLE} -B
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_ftxui_smoke.py $<TARGET_FILE:preen> ${ftxui_mode})
             endforeach()

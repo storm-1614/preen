@@ -19,7 +19,7 @@
 | Pacman | 使用系统安装的 `pacman-conf` 和 `paccache`。按包名勾选，可调整保留数。默认各缓存目录和架构内每包保留最近三个版本。 [paccache 手册](https://man.archlinux.org/man/paccache.8) |
 | 已安装软件 | 只读 `/var/lib/pacman/local`，并用 `pacman -Qeq` 确认显式安装集合。以可执行文件、共享库、配置文件和较小数据包文件的最近访问时间作为使用证据，提供 90、180、365、730 天阈值；大型图标、文档和头文件树不完整扫描，无法确认时显示未知。被其他包依赖、属于保护名单、正在运行或没有访问时间证据的包不能勾选；密钥环、镜像列表、内核固件和启动关键包受保护；`noatime` 文件系统不产生候选。确认后执行固定的 `sudo -- /usr/bin/pacman -R --noconfirm -- <包名>`，不使用 `-Rns` 或 `-Rn`，不递归删除依赖；Pacman 按备份规则把修改过的配置文件保留为 `.pacsave`。执行前重读数据库与访问时间，版本、依赖状态或使用证据变化时返回重新确认。 |
 | 当前用户回收站 | 发现 XDG 主回收站以及各挂载卷上的 `<mount>/.Trash/<uid>` 或 `<mount>/.Trash-<uid>`。存在多个回收站时先进入回收站位置二级页面选择。把载荷和配对的 `.trashinfo` 作为一个候选，缺配对项单独报告。用户确认永久删除后，先清除已验证的载荷，成功后再移除对应元数据。部分失败保留元数据并报告。 [回收站规范](https://specifications.freedesktop.org/trash/latest/) |
-| 系统日志 | 浏览 `/var/log` 可读取部分。清理独立适配 journald：显示 `journalctl --disk-usage` 的占用，按保留天数列出早于截止时间的归档 `.journal` 文件（含修改时间和大小）供确认，再执行原生 `--vacuum-time`，执行前后重新读取占用。预计释放量取预览文件大小之和；活动日志和 `/var/log` 下的其他文件不动。日志读取受限时显示读取状态。 [journalctl 手册](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) |
+| 系统日志 | 浏览 `/var/log` 可读取部分。清理分两种模式。journald 模式显示 `journalctl --disk-usage` 的占用，按保留天数列出早于截止时间的归档 `.journal` 文件（含修改时间和大小）供确认，再执行原生 `--vacuum-time`，执行前后重新读取占用。规则文件模式按 `log_files` TOML 规则发现行式日志文件（Pacman、syslog、认证、dpkg、fail2ban、Nginx/Apache、CUPS 等），逐行解析时间戳，只原地截断早于截止时间的行前缀；保留 inode、所有者、权限、开头说明行和较新内容，跳过压缩轮转和 `.journal` 文件。普通用户可写的文件直接截断，受保护文件经 `sudo` 调用窄范围 `preen-log-helper` 重检后截断。其他 `/var/log` 文件不动。日志读取受限时显示读取状态。 [journalctl 手册](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) |
 | 系统临时文件 | v1 显示磁盘临时目录，内存文件系统单独标识。后续根据系统临时文件管理工具的能力开放预览和原生清理。 |
 | 下载、大文件、容器及其他包管理器 | 大文件分析从当前目录或主目录递归查找，按分配空间排序，支持最小大小和路径 glob 过滤。扫描结果按根目录保存到 `$XDG_CACHE_HOME/preen/large-files.sqlite3`；进程首次使用 Large files 时把整份索引读入内存并复用至退出，SQLite 仍是跨进程持久层。重新打开、调整阈值或过滤时在内存中筛选，`r` 仍需要遍历并 stat 文件系统（SQLite 本身无法发现变更），但只 upsert 变化的文件行、删除消失的行，并只把增删改应用到内存。结果可勾选后确认移入 FreeDesktop 主回收站；移动前复核文件身份，拒绝符号链接、目录、已变化文件、越界路径和已在回收站内的路径。同文件系统使用 `renameat2(RENAME_NOREPLACE)`，并写入配套 `.trashinfo`；跨设备返回 `EXDEV`，不复制大文件。容器先按本地运行时和资源类型只读统计。其余清理由各自的提供器接入，外部工具缺失只影响对应能力。 |
 
@@ -81,7 +81,7 @@ flowchart LR
 
 ## 4. 规则、提供器和语言
 
-`rules/*.toml` 沿用 `version = 1`。文件规则声明唯一 ID、英文标签与可选翻译、XDG 缓存根下的字面相对路径、逐目录分量正则和文件名正则，可附加标记文件与附属后缀。浏览标记、预览和确认使用同一份规则；重叠候选按实际路径去重，来源顺序固定。详见 [规则格式](rules/README.md)。
+`rules/*.toml` 沿用 `version = 1`。文件规则声明唯一 ID、英文标签与可选翻译、XDG 缓存根下的字面相对路径、逐目录分量正则和文件名正则，可附加标记文件与附属后缀。`log_files` 规则声明 `/var/log` 根、相对文件正则、单捕获组时间戳正则和 `strptime` 格式，用于按保留天数就地截断旧行。浏览标记、预览和确认使用同一份规则；重叠候选按实际路径去重，来源顺序固定。详见 [规则格式](rules/README.md)。
 
 系统随包安装内置规则。用户可在 `${XDG_CONFIG_HOME:-~/.config}/preen/rules.d/` 添加规则，通过用户配置按 ID 启用。内置 ID 保留，重复和无效规则给出具体诊断。程序启动时载入规则快照，修改后重启生效。开发模式兼容 `PREEN_RULES_DIR` 替换整个规则目录。 [XDG 目录规范](https://specifications.freedesktop.org/basedir/0.8/)
 
@@ -104,7 +104,7 @@ flowchart LR
 - SHA-256 指纹用于对照规范化策略、缓存根身份和排序后的候选身份，授权由系统处理。认证完成后助手重新预览；若变化，返回 `needs_confirmation`，前端重新取得并展示候选，等待用户再确认。
 - 助手使用原生 `paccache` 执行受限策略。原生工具可能再次计算候选，结果以所确认的策略与可核验的前后变化描述。超时、信号或报告不完整时，刷新后展示事实，删除操作不自动重试。
 - 当前 TUI 的 sudo 交接作为迁移基线。助手的拒绝授权、重新确认、部分失败和打包检查通过后，再迁移现有交接。特权协议和权限配置由同一集成负责人审查。
-- 系统日志清理在当前阶段直接经系统 `sudo` 执行固定参数 `/usr/bin/journalctl --vacuum-time=<天数>d`，天数限制为 1 到 3650，不接受任意路径、命令或附加参数。它和 Pacman 的 sudo 交接一样属于助手迁移基线；接入统一助手前，原生特权入口保持这一最小参数面。
+- journald 清理在当前阶段直接经系统 `sudo` 执行固定参数 `/usr/bin/journalctl --vacuum-time=<天数>d`，天数限制为 1 到 3650，不接受任意路径、命令或附加参数。规则日志文件的特权截断通过 `sudo` 调用独立 `preen-log-helper`：助手只接受规则 ID、规则文件、保留天数和规则目录，重新加载规则，拒绝 `/var/log` 之外的根目录、符号链接、多硬链接和非普通文件，并以 `O_NOFOLLOW` 重新解析时间戳后原地截断。它和 Pacman 的 sudo 交接一样属于助手迁移基线；接入统一助手前，原生特权入口保持最小参数面。
 - 已安装软件卸载同样属于助手迁移基线。当前只执行固定参数 `sudo -- /usr/bin/pacman -R --noconfirm -- <排序后的包名>`，包名先经本地数据库和 `pacman -Qeq` 交叉验证；不使用递归删除依赖的选项；Pacman 按备份规则把修改过的配置文件保留为 `.pacsave`。正在运行的软件包和无访问时间证据的包只展示状态，不生成候选。执行前重新读取数据库和访问时间，任何变化都要求重新确认；`pacman` 退出后再核验所选包确已不存在。
 
 ### 协议与安装约定

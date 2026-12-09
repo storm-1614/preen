@@ -4,6 +4,7 @@
 #include "preen/i18n.hpp"
 #include "preen/installed_packages.hpp"
 #include "preen/journal_cleanup.hpp"
+#include "preen/log_cleanup.hpp"
 #include "preen/byte_size.hpp"
 #include "ui_text.hpp"
 
@@ -84,6 +85,13 @@ void show_large_files(const std::filesystem::path& root);
 
 [[nodiscard]] bool show_journal_cleanup(const std::filesystem::path& journal_root,
                                         const JournalRunner& runner = run_journal_command);
+
+[[nodiscard]] bool show_system_log_cleanup(
+    const std::filesystem::path& journal_root,
+    const JournalRunner& journal_runner = run_journal_command,
+    const LogRunner& log_runner = run_log_command);
+
+[[nodiscard]] bool show_log_cleanup(const LogRunner& runner = run_log_command);
 
 [[nodiscard]] std::optional<std::filesystem::path> select_trash_root(
     std::span<const TrashRoot> roots);

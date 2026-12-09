@@ -506,6 +506,69 @@ def trash(binary, root):
         os.close(master)
 
 
+def system_logs(binary, root):
+    import datetime
+
+    rules = root / "rules"
+    rules.mkdir()
+    (rules / "pacman.toml").write_text('version = 1\ntype = "pacman"\nkeep = 3\n')
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=60)).strftime(
+        "%Y-%m-%dT%H:%M:%S+0000"
+    )
+    new = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime(
+        "%Y-%m-%dT%H:%M:%S+0000"
+    )
+    log = root / "test.log"
+    log.write_text(f"header\n[{old}] old\n[{new}] new\n")
+    (rules / "log.toml").write_text(
+        f'''version = 1
+type = "log_files"
+id = "test-log"
+label = "Test log"
+root = "{root}"
+files = ['test\\.log']
+timestamp = '^\\[([^\\]]+)\\]'
+timestamp_format = "%Y-%m-%dT%H:%M:%S%z"
+'''
+    )
+    mounts = root / "mounts"
+    mounts.write_text("")
+    environment = base_environment(
+        XDG_CACHE_HOME=str(root),
+        XDG_DATA_HOME=str(root),
+        PREEN_MOUNTS_FILE=str(mounts),
+        PREEN_RULES_DIR=str(rules),
+    )
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, "--ui=ftxui"], environment)
+    try:
+        expect_output(master, b"Storage overview")
+        os.write(master, b"jj")
+        time.sleep(0.2)
+        os.write(master, b"\r")
+        expect_output(master, b"System logs  /var/log")
+        expect_output(master, b"c Open system log cleanup")
+        os.write(master, b"c")
+        expect_output(master, b"System log cleanup")
+        os.write(master, b"j")
+        time.sleep(0.1)
+        os.write(master, b"\r")
+        expect_output(master, b"Log file cleanup")
+        os.write(master, b"d")
+        expect_output(master, b"Truncate 1 files")
+        os.write(master, b"y")
+        expect_output(master, b"Log file cleanup results")
+        os.write(master, b"q")
+        expect_output(master, b"System log cleanup")
+        os.write(master, b"qq")
+        assert process.wait(timeout=4) == 0
+        assert log.read_text() == f"header\n[{new}] new\n"
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
 def main():
     binary = sys.argv[1]
     mode = sys.argv[2]
@@ -544,6 +607,8 @@ def main():
             yay_directory(binary, root)
         elif mode == "trash":
             trash(binary, root)
+        elif mode == "system_logs":
+            system_logs(binary, root)
         else:
             raise SystemExit(f"unknown mode {mode}")
 

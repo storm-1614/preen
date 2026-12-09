@@ -1,0 +1,11 @@
+version = 1
+type = "log_files"
+id = "log-apache-error"
+label = "Apache error log"
+root = "/var/log"
+files = ['httpd/error_log', 'httpd/error_log\.[0-9]+', 'apache2/error\.log', 'apache2/error\.log\.[0-9]+']
+timestamp = '^\[([A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2})'
+timestamp_format = "%a %b %e %H:%M:%S"
+
+[labels]
+zh = "Apache 错误日志"

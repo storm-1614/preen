@@ -1,0 +1,11 @@
+version = 1
+type = "log_files"
+id = "log-nginx-error"
+label = "Nginx error log"
+root = "/var/log"
+files = ['nginx/error\.log', 'nginx/error\.log\.[0-9]+']
+timestamp = '^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})'
+timestamp_format = "%Y/%m/%d %H:%M:%S"
+
+[labels]
+zh = "Nginx 错误日志"

@@ -52,6 +52,32 @@ zh = "Yay 构建目录（保留 PKGBUILD）"
 - 预览会记录目录树快照。执行前重新测量；目录身份、条目或元数据变化时跳过。递归删除不跟随符号链接，也不跨设备。
 - 同一目录同时命中目录规则和文件规则时，目录规则优先，内部文件不会重复列为候选。
 
+## 日志文件清理
+
+`type = "log_files"` 的规则把行式日志文件作为候选。预览只读取文件，按行解析时间戳，找出“早于保留天数”的前缀；执行时重新解析并原地截断这个前缀。文件 inode、所有者、权限和开头没有时间戳的说明行都会保留。压缩的轮转文件（`.gz`、`.xz`、`.zst`、`.bz2`、`.zip`）和 journald 的 `.journal` 文件会被跳过。
+
+```toml
+version = 1
+type = "log_files"
+id = "log-pacman"
+label = "Pacman log"
+root = "/var/log"
+files = ['pacman\.log', 'pacman\.log\.[0-9]+']
+timestamp = '^\[([^\]]+)\]'
+timestamp_format = "%Y-%m-%dT%H:%M:%S%z"
+
+[labels]
+zh = "Pacman 日志"
+```
+
+- `root` 必须是绝对且规范化的目录；内置规则固定使用 `/var/log`。特权助手只接受 `/var/log` 或其子目录。
+- `files` 是相对 `root` 的 ECMAScript 正则数组，对相对路径做整串匹配；可以包含 `/` 以匹配子目录。目录 `journal` 和 `private` 不会被递归扫描。
+- `timestamp` 在每一行内搜索，必须恰好包含一个捕获组；捕获到的文本交给 `timestamp_format` 解析。时间戳可以出现在行首，也可以出现在行内，例如 Nginx 的 `[...]`。
+- `timestamp_format` 使用 `strptime` 指令，只接受 `%Y %y %m %d %e %H %M %S %a %b %B %z %F %T %R %%`。格式没有年份时，按当前年份解释；如果结果落在未来一天以上，就回退一年，以处理 12 月到 1 月的轮转。
+- 没有时间戳的行视为上一条日志的续行。删除只在整行边界进行，因此不会留下半行。若文件里先出现新时间戳、后出现旧时间戳（顺序异常），预览不会删除任何内容。
+- 预计释放量是旧前缀的字节数。执行前会再次解析；若文件已被轮转、变短或出现异常顺序，就跳过该文件并报告。写入在持有排他锁时原地进行，并尽量保留解析期间新追加的尾部。
+- 当前用户可写的文件直接由进程截断；其他文件通过 `sudo` 调用窄范围的 `preen-log-helper`，助手会重新加载规则、确认路径位于 `/var/log` 下、拒绝符号链接和多硬链接文件，再执行截断。
+
 ## 内置规则覆盖
 
 `rules/` 现在覆盖以下常见用户缓存。规则只匹配各软件公开的缓存目录，不匹配配置、历史、Cookie、会话、密钥或用户文档。当前根目录固定为 `$XDG_CACHE_HOME`（默认 `~/.cache`）；位于 `~/.config`、`~/.npm`、`~/.gradle` 等目录的缓存不在这些规则范围内。
@@ -64,6 +90,7 @@ zh = "Yay 构建目录（保留 PKGBUILD）"
 | 桌面与图形 | Fontconfig、GStreamer 注册表、Mesa 着色器缓存、Blender 着色器与资产索引、Kdenlive 代理与缩略图、GIMP、VLC 封面、mpv 编译着色器。 |
 | 应用与运行时 | Flatpak 仓库摘要、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存。 |
 | AUR 助手 | Yay 和 Paru 的构建目录；保留 `PKGBUILD`，删除源码、工作树和安装包。 |
+| 日志文件 | `/var/log` 下的 Pacman、syslog/messages、认证、dpkg、fail2ban、Nginx/Apache 访问/错误和 CUPS 日志；按 `[` / `]` 选择的保留天数原地截断旧行。 |
 
 使用注意：
 

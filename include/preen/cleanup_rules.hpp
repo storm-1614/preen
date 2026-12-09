@@ -31,13 +31,30 @@ struct CacheDirectoryRule {
     std::vector<std::string> keep;
 };
 
+// A rule for line-oriented log files. The timestamp expression is searched in
+// each line and must contain exactly one capture group; that capture is parsed
+// with `timestamp_format`. Only a prefix of the file is ever removed, so the
+// file keeps its inode, permissions, and any leading non-timestamp header.
+struct LogFileRule {
+    std::string id;
+    std::string label;
+    std::filesystem::path root;
+    std::vector<std::regex> files;
+    std::regex timestamp;
+    std::string timestamp_format;
+    bool yearless = false;
+    bool has_zone = false;
+};
+
 struct CleanupRules {
     std::vector<CacheFileRule> files;
     std::vector<CacheDirectoryRule> directories;
+    std::vector<LogFileRule> logs;
     unsigned pacman_keep;
 };
 
 [[nodiscard]] CleanupRules load_cleanup_rules(const std::filesystem::path& directory);
 [[nodiscard]] const CleanupRules& default_cleanup_rules();
+[[nodiscard]] std::filesystem::path default_rules_directory();
 
 }  // namespace preen

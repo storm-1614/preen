@@ -1,0 +1,11 @@
+version = 1
+type = "log_files"
+id = "log-dpkg"
+label = "Package manager log (dpkg)"
+root = "/var/log"
+files = ['dpkg\.log', 'dpkg\.log\.[0-9]+']
+timestamp = '^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})'
+timestamp_format = "%Y-%m-%d %H:%M:%S"
+
+[labels]
+zh = "软件包日志（dpkg）"

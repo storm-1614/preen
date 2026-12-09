@@ -206,7 +206,9 @@ private:
                    preen::terminal::show_pacman_cleanup()) {
             start_scan(root_);
         } else if (source.category == DiskCategory::system_logs && !select_entry &&
-                   preen::terminal::show_journal_cleanup(source.root / "journal")) {
+                   preen::terminal::show_system_log_cleanup(
+                       source.root / "journal", preen::run_journal_command,
+                       preen::run_log_command)) {
             start_scan(root_);
         }
     }
