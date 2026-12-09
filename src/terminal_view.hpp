@@ -71,4 +71,6 @@ void show_file_details(const std::filesystem::path& path, const std::filesystem:
 
 [[nodiscard]] bool show_pacman_cleanup(const PacmanRunner& runner = run_pacman_command);
 
+void show_trash(const std::filesystem::path& root);
+
 }  // namespace preen::terminal

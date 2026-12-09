@@ -2,9 +2,7 @@
 #include "linux_directory.hpp"
 
 #include <algorithm>
-#include <linux/openat2.h>
 #include <set>
-#include <sys/syscall.h>
 
 namespace preen {
 namespace {
@@ -14,26 +12,6 @@ using detail::Directory;
 
 std::error_code system_error(int code) {
     return {code, std::generic_category()};
-}
-
-Directory open_cache_subdirectory(int parent, const fs::path& name, std::error_code& error) {
-    error.clear();
-    const open_how how{
-        .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
-        .mode = 0,
-        .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV,
-    };
-    const int fd = static_cast<int>(syscall(SYS_openat2, parent, name.c_str(), &how, sizeof how));
-    if (fd == -1) {
-        error = system_error(errno);
-        return {};
-    }
-    DIR* stream = fdopendir(fd);
-    if (stream == nullptr) {
-        error = system_error(errno);
-        close(fd);
-    }
-    return Directory(stream);
 }
 
 bool eligible(const struct stat& status, const struct stat& parent) {
@@ -147,7 +125,7 @@ struct CachePlanBuilder {
             return;
         }
         std::error_code error;
-        root = open_cache_subdirectory(dirfd(base.get()), scope, error);
+        root = detail::open_confined_directory(dirfd(base.get()), scope, error);
         if (!root) {
             if (error != std::errc::no_such_file_or_directory) {
                 plan.issues_.push_back({cache_home / scope, error});
@@ -168,7 +146,7 @@ struct CachePlanBuilder {
             return {};
         }
         std::error_code error;
-        auto directory = open_cache_subdirectory(dirfd(root.get()), relative, error);
+        auto directory = detail::open_confined_directory(dirfd(root.get()), relative, error);
         if (!directory && error != std::errc::no_such_file_or_directory &&
             error != std::errc::not_a_directory) {
             plan.issues_.push_back({plan.root_ / plan.scope_ / relative, error});
@@ -285,7 +263,7 @@ CleanupReport clean_user_cache(const FileCleanupPlan& plan, std::span<const std:
     std::vector<ScanIssue> errors;
     const auto base = detail::open_root(plan.root_, errors);
     auto error = errors.empty() ? std::error_code{} : errors.front().error;
-    const auto root = base ? open_cache_subdirectory(dirfd(base.get()), plan.scope_, error) : Directory{};
+    const auto root = base ? detail::open_confined_directory(dirfd(base.get()), plan.scope_, error) : Directory{};
     if (root) {
         struct stat status {};
         if (fstat(dirfd(root.get()), &status) == -1) {
@@ -310,7 +288,7 @@ CleanupReport clean_user_cache(const FileCleanupPlan& plan, std::span<const std:
         }
         std::error_code parent_error;
         const auto parent_path = path.has_parent_path() ? path.parent_path() : fs::path(".");
-        const auto parent = open_cache_subdirectory(dirfd(root.get()), parent_path, parent_error);
+        const auto parent = detail::open_confined_directory(dirfd(root.get()), parent_path, parent_error);
         if (!parent) {
             report.push_back(unsuccessful(path, parent_error));
             continue;

@@ -5,10 +5,12 @@
 #include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/openat2.h>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace preen::detail {
@@ -42,6 +44,26 @@ inline Directory open_directory(int parent_fd, const fs::path& name, const fs::p
         const int error = errno;
         close(fd);
         report(issues, path, error);
+    }
+    return Directory(stream);
+}
+
+inline Directory open_confined_directory(int parent, const fs::path& name, std::error_code& error) {
+    error.clear();
+    const open_how how{
+        .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+        .mode = 0,
+        .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV,
+    };
+    const int fd = static_cast<int>(syscall(SYS_openat2, parent, name.c_str(), &how, sizeof how));
+    if (fd == -1) {
+        error = std::error_code(errno, std::generic_category());
+        return {};
+    }
+    DIR* stream = fdopendir(fd);
+    if (stream == nullptr) {
+        error = std::error_code(errno, std::generic_category());
+        close(fd);
     }
     return Directory(stream);
 }

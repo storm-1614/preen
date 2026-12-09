@@ -188,6 +188,9 @@ private:
             if (preen::terminal::show_user_cache_cleanup(source.root, focus, select_entry)) {
                 start_scan(root_);
             }
+        } else if (source.category == DiskCategory::trash && !select_entry) {
+            preen::terminal::show_trash(source.root);
+            start_scan(root_);
         } else if (source.category == DiskCategory::package_cache && !select_entry &&
                    preen::terminal::show_pacman_cleanup()) {
             start_scan(root_);
@@ -247,6 +250,8 @@ private:
             std::string hint;
             if (sources_[source_].category == DiskCategory::application_cache) {
                 hint = tr("scan.cache_hint");
+            } else if (sources_[source_].category == DiskCategory::trash) {
+                hint = tr("trash.open_hint");
             } else if (sources_[source_].category == DiskCategory::package_cache) {
                 hint = tr("scan.pacman_hint");
             }
@@ -294,6 +299,10 @@ int main(int argc, char** argv) {
         }
         const auto sources = preen::discover_disk_sources();
         while (const auto selected = show_disk_overview(sources)) {
+            if (sources[*selected].category == DiskCategory::trash) {
+                preen::terminal::show_trash(sources[*selected].root);
+                continue;
+            }
             if (!View(sources, *selected, true).run()) {
                 break;
             }

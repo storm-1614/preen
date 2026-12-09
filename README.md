@@ -1,14 +1,15 @@
 # preen · 理羽
 
-preen is a Linux terminal tool for finding what takes up disk space and cleaning selected caches. Browse storage by category, drill down to individual files, and review the cleanup plan before applying it.
+preen is a Linux terminal tool for finding what takes up disk space and cleaning selected caches and trashed files. Browse storage by category, drill down to individual files, and review the cleanup plan before applying it.
 
 理羽是一款 Linux 终端磁盘清理工具。你可以按类别查看占用，展开到具体文件，再勾选要清理的内容。界面默认英文，支持简体中文。
 
 ## Features
 
-- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, and your home trash. System logs, temporary files, and trash are available for read-only inspection.
+- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, and your home trash. System logs and temporary files are available for read-only inspection.
 - **Application cache cleanup.** Select individual files or a folder's matching candidates. Built-in rules cover desktop thumbnails, Yay package archives and signatures, and HTTP cache entries from Firefox, Chromium, and Chrome.
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
+- **Home trash.** Browse the newest deletions, search by name or original path, restore selected items, and permanently delete items by selection or age. [recycle-bin.yazi](https://github.com/uhs-robert/recycle-bin.yazi)
 - **Editable rules.** Add or change TOML rules and restart the app to load them. The interface shows disk usage separately from the estimated space a cleanup can reclaim.
 
 ## Build and run
@@ -53,6 +54,12 @@ PREEN_LANG=zh-CN ./build/preen
 
 Selecting a folder selects only files matched by a cleanup rule. For application caches, preen checks file identity again before deletion and reports removed, skipped, and failed items. Pacman candidates are checked again before execution; a changed preview requires another confirmation.
 
+### Home trash
+
+Open **Home trash** from the storage overview. Press `/` to search by name or original path, `Enter` for item details, and `Space` to toggle an item. Press `r` to restore the selection to its original location without replacing an existing file, or `d` to review the selection for permanent deletion. Press `E` to review all paired items for permanent deletion. For each action, press `y` only after reviewing the confirmation screen.
+
+Press `D` and enter the minimum number of days since deletion. For example, entering 30 includes items deleted at least 30 full days ago. Each day is 24 hours, based on the deletion time recorded in `.trashinfo`. Items with an unknown deletion time are excluded from this filter. The `e` key lists items with scan issues, including missing trash files or metadata. [FreeDesktop Trash specification](https://specifications.freedesktop.org/trash/latest/)
+
 ## Rules and development
 
 - [Cleanup rules](rules/README.md) describes the TOML format. Set `PREEN_RULES_DIR` to use a different rule directory.
@@ -66,6 +73,17 @@ ctest --test-dir build --output-on-failure
 ```
 
 Install Python to enable the pseudo-terminal interaction tests. The tests use temporary fixtures and simulated authorization. CMake generates `build/compile_commands.json` for clangd.
+
+## TODO
+
+- [ ] Report installed software disk usage and show candidates for disuse when usage evidence is available.
+- [ ] Add large-file discovery with size-ranked results and path filters.
+- [ ] Add a Qt GUI with a Filelight-style interactive disk usage view.
+- [ ] Broaden application and development cache coverage and add cleanup policies for logs and temporary files.
+- [ ] Support trash on other mounted volumes, cross-device restore, and restore to an alternative destination.
+- [ ] Add recovery for interrupted permanent deletion and repair tools for unpaired trash entries.
+- [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.
+- [ ] Add a restricted authorization helper for system cleanup and package preen for Arch Linux.
 
 ## License
 
