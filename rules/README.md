@@ -11,6 +11,7 @@ version = 1
 type = "files"
 id = "example-cache"
 label = "示例应用缓存"
+base = "cache"
 root = "example"
 directories = ['Profile [0-9]+/cache']
 file_pattern = '[a-z0-9]+\.bin'
@@ -19,11 +20,23 @@ companion_suffix = ".sig"
 ```
 
 - `id` 在规则目录内唯一，`label` 是清理确认清单里的默认名称。可在文件末尾的 `[labels]` 表提供额外语言，例如 [Yay 规则](yay.toml) 中的 `zh`。
-- `root` 是相对用户缓存根目录的字面路径。例如 `example` 对应 `$XDG_CACHE_HOME/example`，默认使用 `~/.cache/example`。
+- `base` 选择规则的根目录，默认 `cache`。可选值见下表。`root` 是相对该根目录的字面路径；`root = "."` 表示根目录本身。例如 `base = "cache"`、`root = "example"` 对应 `$XDG_CACHE_HOME/example`，默认使用 `~/.cache/example`。
 - `directories` 中每项从 `root` 开始，按斜杠拆成目录分量，每一分量做整串 ECMAScript 正则匹配。`"."` 表示规则根目录本身；文件规则在此查找文件，目录规则在此捕获目录。
 - `file_pattern` 对候选文件名做整串匹配。正则通常使用 TOML 单引号字符串，以原样保留反斜杠。
 - `required_file` 和 `companion_suffix` 是可选项。前者要求候选目录里存在指定的普通文件，后者允许同目录下已有匹配文件的附属文件，例如 `.sig`。
 - 同一路径命中多个文件规则时只列一次，采用按文件名排序后最先匹配的规则标签。目录规则先于文件规则应用。
+
+### 缓存根
+
+| `base` | 根目录 | 典型内容 |
+| --- | --- | --- |
+| `cache`（默认） | `$XDG_CACHE_HOME`，默认 `~/.cache` | 工具下载、编译和网页缓存 |
+| `data` | `$XDG_DATA_HOME`，默认 `~/.local/share` | 应用数据目录内的缓存子目录，例如 Steam `appcache`、WPS 缓存 |
+| `config` | `$XDG_CONFIG_HOME`，默认 `~/.config` | Chromium 系、Electron、VS Code 等放在配置目录里的 `Cache`、`Code Cache`、`GPUCache` |
+| `state` | `$XDG_STATE_HOME`，默认 `~/.local/state` | 目前没有内置规则，保留给以后使用 |
+| `flatpak` | `~/.var/app` | Flatpak 应用各自的 `cache` 目录 |
+
+`data`、`config`、`flatpak` 根目录还包含文档、配置、包存储等不能当作缓存删除的内容，因此规则必须精确到可重建的缓存子目录；总览也只统计规则命中的候选，不会把整个目录算成缓存。`~/.local/share/uv`、`~/.local/share/pnpm/store` 这类位置是已安装工具和包存储，删除会破坏现有环境，因此不作为缓存规则。`/var/cache` 由系统所有，不走用户规则；总览中的系统缓存页通过固定白名单和特权助手 `preen-system-cache-helper` 清理 `fontconfig`、`man`、`ldconfig`、`swcatalog`，Pacman 缓存仍由 `paccache` 处理，`libvirt`、`lxc`、`samba` 等状态目录不在此列。
 
 绝对路径、越界路径、未知字段、无效表达式或重复规则 ID 会报告规则文件错误。执行时仍按用户确认的候选清单复查文件身份和权限。
 
@@ -80,15 +93,15 @@ zh = "Pacman 日志"
 
 ## 内置规则覆盖
 
-`rules/` 现在覆盖以下常见用户缓存。规则只匹配各软件公开的缓存目录，不匹配配置、历史、Cookie、会话、密钥或用户文档。当前根目录固定为 `$XDG_CACHE_HOME`（默认 `~/.cache`）；位于 `~/.config`、`~/.npm`、`~/.gradle` 等目录的缓存不在这些规则范围内。
+`rules/` 现在覆盖以下常见用户缓存。规则只匹配各软件公开的缓存目录，不匹配配置、历史、Cookie、会话、密钥或用户文档。规则可以分布在 `~/.cache`、`~/.local/share`、`~/.config` 和 `~/.var/app`；像 `~/.npm`、`~/.gradle` 这类非 XDG 缓存目录仍不在范围内，因为删除整个工具目录可能连同配置和已安装内容一起丢失。
 
 | 类别 | 覆盖内容 |
 | --- | --- |
-| 浏览器 | Firefox 与 Thunderbird 的 `cache2`、`startupCache`、`shader-cache`、缩略图；Chromium、Chrome、Brave、Vivaldi、Edge、Opera 和 Chromium headless 的 `Cache_Data`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnCache`、`Media Cache`、`Service Worker/CacheStorage`。 |
+| 浏览器 | Firefox 与 Thunderbird 的 `cache2`、`startupCache`、`shader-cache`、缩略图；Chromium、Chrome、Brave、Vivaldi、Edge、Opera 和 Chromium headless 的 `Cache_Data`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnCache`、`Media Cache`、`Service Worker/CacheStorage`，包括放在 `~/.config` 配置目录内的同类缓存。 |
 | 包与构建工具 | pip、uv、pnpm、Yarn、Electron、electron-builder、node-gyp、Go build、ccache、sccache、clangd 索引、VS Code C++ IntelliSense、pre-commit、Ruff、mypy、Deno、Composer、vcpkg。 |
 | 开发、测试与模型 | Playwright 浏览器、Selenium 驱动、Hugging Face `hub`、PyTorch、Whisper、Phpactor 索引。 |
 | 桌面与图形 | Fontconfig、GStreamer 注册表、Mesa 着色器缓存、Blender 着色器与资产索引、Kdenlive 代理与缩略图、GIMP、VLC 封面、mpv 编译着色器。 |
-| 应用与运行时 | Flatpak 仓库摘要、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存。 |
+| 应用与运行时 | Flatpak 仓库摘要与各应用 `cache`、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存、Telegram 音频缓存、DaVinci Resolve 缓存、WPS Office 缓存、Clash Verge/CC Switch 网页缓存。 |
 | AUR 助手 | Yay 和 Paru 的构建目录；保留 `PKGBUILD`，删除源码、工作树和安装包。 |
 | 日志文件 | `/var/log` 下的 Pacman、syslog/messages、认证、dpkg、fail2ban、Nginx/Apache 访问/错误和 CUPS 日志；按 `[` / `]` 选择的保留天数原地截断旧行。 |
 

@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "wps-cache"
+label = "WPS Office cache"
+base = "data"
+root = "Kingsoft"
+directories = ['office6/cache', 'personalofflinecache']
+
+[labels]
+zh = "WPS Office 缓存"

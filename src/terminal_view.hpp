@@ -5,6 +5,7 @@
 #include "preen/installed_packages.hpp"
 #include "preen/journal_cleanup.hpp"
 #include "preen/log_cleanup.hpp"
+#include "preen/system_cache.hpp"
 #include "preen/byte_size.hpp"
 #include "ui_text.hpp"
 
@@ -59,6 +60,7 @@ inline void draw_line(int row, int width, std::string_view text, bool selected =
 }
 
 [[nodiscard]] std::string_view source_label(DiskCategory category);
+[[nodiscard]] std::string_view source_label(const DiskSource& source);
 
 struct OverviewChoice {
     enum class Kind { source, large_files, installed_software, quit };
@@ -73,9 +75,13 @@ void show_file_details(const std::filesystem::path& path, const std::filesystem:
 void show_large_files(const std::filesystem::path& root);
 
 [[nodiscard]] bool show_user_cache_cleanup(const std::filesystem::path& cache_home,
-                                           const std::filesystem::path& focus, bool select_focus);
+                                           const std::filesystem::path& focus, bool select_focus,
+                                           CacheBase base = CacheBase::cache);
 
 [[nodiscard]] bool show_pacman_cleanup(const PacmanRunner& runner = run_pacman_command);
+
+[[nodiscard]] bool show_system_cache_cleanup(
+    const SystemCacheRunner& runner = run_system_cache_command);
 
 [[nodiscard]] bool show_installed_software(
     const PacmanRunner& runner = run_pacman_command,

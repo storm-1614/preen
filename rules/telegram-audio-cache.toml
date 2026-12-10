@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "telegram-audio-cache"
+label = "Telegram audio cache"
+base = "data"
+root = "TelegramDesktop/tdata"
+directories = ['audio_cache']
+
+[labels]
+zh = "Telegram 音频缓存"

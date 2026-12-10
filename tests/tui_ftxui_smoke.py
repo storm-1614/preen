@@ -742,7 +742,9 @@ timestamp_format = "%Y-%m-%dT%H:%M:%S%z"
     master, process = open_terminal([binary, "--ui=ftxui"], environment)
     try:
         expect_output(master, b"Storage overview")
-        os.write(master, b"jj")
+        # Move to the bottom and back past Large files, Installed software,
+        # Specific software, Trash and Disk temporary files to System logs.
+        os.write(master, b"Gkkkk")
         time.sleep(0.2)
         os.write(master, b"\r")
         expect_output(master, b"System logs  /var/log")

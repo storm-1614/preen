@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "flatpak-app-cache"
+label = "Flatpak application cache"
+base = "flatpak"
+root = "."
+directories = ['.+/cache']
+
+[labels]
+zh = "Flatpak 应用缓存"

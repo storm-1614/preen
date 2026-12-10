@@ -8,9 +8,9 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Features
 
-- **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only.
+- **Storage overview.** Browse application caches in `~/.cache`, `~/.local/share`, `~/.config`, and `~/.var/app`, Pacman package caches, system caches under `/var/cache`, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only; system cache cleanup is limited to a privileged whitelist.
 - **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash. A SQLite index makes reopening the finder and changing the threshold or filter instant; the index is loaded into memory on first use and kept until preen exits, while SQLite remains the durable store. Press `r` to refresh it.
-- **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`).
+- **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`). Cache rules are not limited to `~/.cache`: Chromium-family and Electron apps often keep regenerable caches under `~/.config`, and Flatpak apps under `~/.var/app`. Data and config roots are measured by rule-matched cache candidates only, never as whole directories.
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **Installed software and disuse candidates.** Open **Installed software** from the storage overview to inspect explicitly installed packages, their installed size, and the latest access time found on their usage-relevant files. Packages unused for at least the selected period (90, 180, 365, or 730 days) can be reviewed and removed one by one. Every removal runs `sudo` and the fixed command `pacman -R`; dependencies are not removed, and Pacman preserves modified configuration files as `.pacsave`.
 - **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. A second mode applies rule-matched, line-oriented logs under `/var/log` (Pacman, syslog, authentication, dpkg, fail2ban, Nginx/Apache, CUPS) and removes only the lines older than the chosen retention in place. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
@@ -35,6 +35,9 @@ From the repository root:
 cmake -S . -B build -G Ninja
 cmake --build build
 ./build/preen
+
+# Optional: install the privileged system-cache helper as root-owned.
+sudo cmake --install build
 ```
 
 Open a specific directory in the TUI, print a read-only allocation report in bytes, or switch to Simplified Chinese:
@@ -142,6 +145,12 @@ Open **System logs** from the storage overview and press `c` to choose a cleanup
 - **Log files (rule-based)** lists files under `/var/log` matched by the `log_files` rules. It parses each line's timestamp and removes only the prefix older than the chosen retention. The file's inode, owner, mode, and leading non-timestamp header are preserved; compressed rotations and journald files are skipped. Select the mode with `j` / `k`, open it with `Enter`, change the retention with `[` / `]`, then press `d` and `y`. Files writable by your user are truncated directly; protected files use `sudo` and `preen-log-helper`.
 
 The journal estimate counts archived `*.journal` files older than the cutoff. The rule-based estimate counts the old prefixes it can parse, and execution rechecks every file before truncating. Files outside the matched rules are left untouched. Press `h` or `q` to return.
+
+### System caches
+
+Open **System caches** from the storage overview to clean the regenerable caches under `/var/cache` that are safe to rebuild: `fontconfig`, manual pages (`man`), the dynamic linker cache (`ldconfig`), and the software catalog (`swcatalog`). The screen shows each directory's allocated size and any read issues. Select entries with `Space`, review with `d`, and confirm with `y`; `sudo` asks for authentication in the terminal.
+
+The privileged helper is `preen-system-cache-helper`, installed under `${CMAKE_INSTALL_LIBDIR}/preen/` (normally `/usr/lib/preen/`). It accepts only `--clean <fontconfig|man|ldconfig|swcatalog>` and resolves the path from a compiled-in whitelist. It rejects symlinks, directories not owned by root, and paths on another filesystem, removes the directory's contents without following symlinks, and keeps the directory itself. Pacman's package cache is not part of this list; `paccache` owns its retention policy. Stateful directories such as `libvirt`, `lxc`, `samba`, and `private` are deliberately excluded.
 
 ### Trash
 

@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "qq-config-cache"
+label = "QQ web, GPU and temporary caches"
+base = "config"
+root = "QQ"
+directories = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Shared Dictionary/cache', 'Partitions/.+/(Cache|Code Cache|GPUCache|DawnGraphiteCache|DawnWebGPUCache)', 'nt_qq_.+/nt_temp', 'global/nt_temp']
+
+[labels]
+zh = "QQ 网页、GPU 与临时缓存"

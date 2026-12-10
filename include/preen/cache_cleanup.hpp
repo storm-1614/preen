@@ -69,12 +69,23 @@ private:
 using ThumbnailPlan = FileCleanupPlan;
 
 [[nodiscard]] bool user_cache_path_supported(const std::filesystem::path& relative);
+// A path is supported when a rule for `base` matches it. The cache-only
+// overloads keep the original XDG_CACHE_HOME behaviour.
+[[nodiscard]] bool user_cache_path_supported(const std::filesystem::path& relative,
+                                             const CleanupRules& rules, CacheBase base);
 [[nodiscard]] FileCleanupPlan preview_user_cache(const std::filesystem::path& cache_home);
 [[nodiscard]] FileCleanupPlan preview_user_cache(const std::filesystem::path& cache_home,
                                                   const CleanupRules& rules);
-[[nodiscard]] bool user_cache_path_supported(const std::filesystem::path& relative, const CleanupRules& rules);
+[[nodiscard]] FileCleanupPlan preview_user_cache(const std::filesystem::path& cache_home,
+                                                  const CleanupRules& rules, CacheBase base);
+[[nodiscard]] bool user_cache_path_supported(const std::filesystem::path& relative,
+                                              const CleanupRules& rules);
 [[nodiscard]] ThumbnailPlan preview_thumbnails(const std::filesystem::path& cache_home);
 [[nodiscard]] CleanupReport clean_user_cache(const FileCleanupPlan& plan, std::span<const std::size_t> selected);
+// Remove every entry below `directory` while keeping the directory itself.
+// Used by the privileged system-cache helper after it resolves a whitelist ID.
+[[nodiscard]] bool clear_directory_contents(const std::filesystem::path& directory,
+                                            std::error_code& error);
 [[nodiscard]] CleanupReport clean_thumbnails(const ThumbnailPlan& plan, std::span<const std::size_t> selected);
 
 }  // namespace preen

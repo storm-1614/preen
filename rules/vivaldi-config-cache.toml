@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "vivaldi-config-cache"
+label = "Vivaldi profile caches"
+base = "config"
+root = "vivaldi"
+directories = ['(Default|Guest Profile|System Profile|Profile [0-9]+)/Cache/Cache_Data', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Code Cache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/GPUCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/ShaderCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/GrShaderCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/DawnCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/DawnGraphiteCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/DawnWebGPUCache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Media Cache', '(Default|Guest Profile|System Profile|Profile [0-9]+)/Service Worker/CacheStorage']
+
+[labels]
+zh = "Vivaldi 配置目录缓存"

@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "ticktick-config-cache"
+label = "TickTick web and GPU caches"
+base = "config"
+root = "ticktick"
+directories = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Shared Dictionary/cache']
+
+[labels]
+zh = "TickTick 网页与 GPU 缓存"

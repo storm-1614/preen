@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(preen LANGUAGES CXX)
+include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -16,6 +17,7 @@ add_library(preen_core
     src/installed_packages.cpp
     src/journal_cleanup.cpp
     src/log_cleanup.cpp
+    src/system_cache.cpp
     src/process.cpp
     src/byte_size.cpp
     src/disk_sources.cpp
@@ -52,6 +54,12 @@ add_executable(preen-log-helper src/log_helper.cpp)
 target_link_libraries(preen-log-helper PRIVATE preen_core)
 target_compile_options(preen-log-helper PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(preen-system-cache-helper src/system_cache_helper.cpp)
+target_link_libraries(preen-system-cache-helper PRIVATE preen_core)
+target_compile_options(preen-system-cache-helper PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(preen_core PRIVATE
+    PREEN_SYSTEM_CACHE_HELPER="${CMAKE_INSTALL_FULL_LIBDIR}/preen/preen-system-cache-helper")
+
 add_executable(preen-scan src/main.cpp)
 target_link_libraries(preen-scan PRIVATE preen_core)
 target_compile_options(preen-scan PRIVATE -Wall -Wextra -Wpedantic)
@@ -61,7 +69,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp src/system_cache_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -86,6 +94,8 @@ if(PREEN_FTXUI)
     target_link_libraries(preen PRIVATE ftxui::screen ftxui::dom ftxui::component)
     target_compile_definitions(preen PRIVATE PREEN_HAVE_FTXUI=1)
 endif()
+
+install(TARGETS preen-system-cache-helper RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/preen)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -116,6 +126,14 @@ if(BUILD_TESTING)
     add_executable(thumbnail_test tests/thumbnail_test.cpp)
     target_link_libraries(thumbnail_test PRIVATE preen_core)
     add_test(NAME thumbnail_cleanup COMMAND thumbnail_test)
+    add_executable(cache_locations_test tests/cache_locations_test.cpp)
+    target_link_libraries(cache_locations_test PRIVATE preen_core)
+    add_test(NAME cache_locations COMMAND cache_locations_test)
+    set_tests_properties(cache_locations PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+    add_executable(system_cache_test tests/system_cache_test.cpp)
+    target_link_libraries(system_cache_test PRIVATE preen_core)
+    add_test(NAME system_cache COMMAND system_cache_test)
+    set_tests_properties(system_cache PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     add_executable(trash_test tests/trash_test.cpp)
     target_link_libraries(trash_test PRIVATE preen_core)
     add_test(NAME trash_cleanup COMMAND trash_test)

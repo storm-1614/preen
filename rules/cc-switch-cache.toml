@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "cc-switch-cache"
+label = "CC Switch web caches"
+base = "data"
+root = "com.ccswitch.desktop"
+directories = ['CacheStorage', 'WebKitCache']
+
+[labels]
+zh = "CC Switch 网页缓存"

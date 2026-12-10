@@ -177,7 +177,10 @@ private:
             return {};
         }
         const auto relative = (root_ / entry).lexically_relative(sources_[source_].root);
-        return preen::user_cache_path_supported(relative) ? relative : fs::path{};
+        return preen::user_cache_path_supported(relative, preen::default_cleanup_rules(),
+                                                sources_[source_].cache_base) ?
+                   relative :
+                   fs::path{};
     }
 
     void open_cleanup(bool select_entry) {
@@ -194,7 +197,8 @@ private:
             if (focus.empty()) {
                 focus = cleanup_path({});
             }
-            if (preen::terminal::show_user_cache_cleanup(source.root, focus, select_entry)) {
+            if (preen::terminal::show_user_cache_cleanup(source.root, focus, select_entry,
+                                                         source.cache_base)) {
                 start_scan(root_);
             }
         } else if (source.category == DiskCategory::trash && !select_entry) {
@@ -240,7 +244,7 @@ private:
             refresh();
             return;
         }
-        draw_line(0, width, std::string(source_label(sources_[source_].category)) + "  " + root_.native(), true);
+        draw_line(0, width, std::string(source_label(sources_[source_])) + "  " + root_.native(), true);
         if (result_pending()) {
             draw_line(1, width, trf("scan.visited", visited_.load(std::memory_order_relaxed)));
             draw_line(height - 1, width, tr("scan.cancel_keys"));
@@ -270,6 +274,8 @@ private:
                 hint = tr("trash.open_hint");
             } else if (sources_[source_].category == DiskCategory::package_cache) {
                 hint = tr("scan.pacman_hint");
+            } else if (sources_[source_].category == DiskCategory::system_cache) {
+                hint = tr("scan.system_cache_hint");
             } else if (sources_[source_].category == DiskCategory::system_logs) {
                 hint = tr("journal.open_hint");
             }
@@ -321,6 +327,10 @@ int run_ncurses(const std::optional<std::filesystem::path>& directory) {
             continue;
         }
         const auto selected = choice->source;
+        if (sources[selected].category == DiskCategory::system_cache) {
+            (void)preen::terminal::show_system_cache_cleanup();
+            continue;
+        }
         if (sources[selected].category == DiskCategory::trash) {
             const auto roots = preen::discover_trash_roots();
             if (roots.size() > 1) {

@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "steam-appcache"
+label = "Steam application cache"
+base = "data"
+root = "Steam"
+directories = ['appcache']
+
+[labels]
+zh = "Steam 应用缓存"

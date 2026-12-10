@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "davinci-cache"
+label = "DaVinci Resolve cache"
+base = "data"
+root = "DaVinciResolve/DVIP"
+directories = ['Cache']
+
+[labels]
+zh = "DaVinci Resolve 缓存"

@@ -58,6 +58,8 @@ inline std::string_view source_label(DiskCategory category) {
         return tr("source.application_cache");
     case DiskCategory::package_cache:
         return tr("source.package_cache");
+    case DiskCategory::system_cache:
+        return tr("source.system_cache");
     case DiskCategory::system_logs:
         return tr("source.system_logs");
     case DiskCategory::temporary_files:
@@ -66,6 +68,10 @@ inline std::string_view source_label(DiskCategory category) {
         return tr("source.trash");
     }
     return {};
+}
+
+inline std::string_view source_label(const DiskSource& source) {
+    return source.label.empty() ? source_label(source.category) : std::string_view(source.label);
 }
 
 inline std::string_view cleanup_outcome_label(CleanupState state) {

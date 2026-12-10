@@ -50,6 +50,12 @@ fs::path relative_path(const std::string& text, const fs::path& source, const st
     return path;
 }
 
+fs::path rule_root(const std::string& text, const fs::path& source) {
+    // "." means the base itself, for rules such as Flatpak's per-application
+    // cache directories below ~/.var/app.
+    return text == "." ? fs::path(".") : relative_path(text, source, "root");
+}
+
 std::regex checked_regex(const std::string& pattern, const fs::path& source, const std::string& field) {
     try {
         return std::regex(pattern, std::regex::ECMAScript | std::regex::optimize);
@@ -86,6 +92,26 @@ std::string localized_label(const toml::table& table, const fs::path& source) {
         }
         language = language.substr(0, separator);
     }
+}
+
+CacheBase parse_cache_base(const toml::table& table, const fs::path& source) {
+    const auto text = string_field(table, source, "base", true);
+    if (text.empty() || text == "cache") {
+        return CacheBase::cache;
+    }
+    if (text == "data") {
+        return CacheBase::data;
+    }
+    if (text == "config") {
+        return CacheBase::config;
+    }
+    if (text == "state") {
+        return CacheBase::state;
+    }
+    if (text == "flatpak") {
+        return CacheBase::flatpak;
+    }
+    invalid(source, trf("rules.base", text));
 }
 
 std::vector<DirectoryPattern> parse_directories(const toml::table& table, const fs::path& source) {
@@ -235,12 +261,13 @@ std::vector<std::string> parse_keep(const toml::table& table, const fs::path& so
 }
 
 CacheFileRule parse_file_rule(const toml::table& table, const fs::path& source) {
-    check_keys(table, source, {"version", "type", "id", "label", "root", "directories",
+    check_keys(table, source, {"version", "type", "id", "label", "base", "root", "directories",
                                "file_pattern", "required_file", "companion_suffix", "labels"});
     CacheFileRule rule;
     rule.id = string_field(table, source, "id");
     rule.label = localized_label(table, source);
-    rule.root = relative_path(string_field(table, source, "root"), source, "root");
+    rule.base = parse_cache_base(table, source);
+    rule.root = rule_root(string_field(table, source, "root"), source);
     rule.file_pattern = checked_regex(string_field(table, source, "file_pattern"), source, "file_pattern");
     rule.required_file = checked_required_file(table, source);
     rule.companion_suffix = string_field(table, source, "companion_suffix", true);
@@ -254,12 +281,13 @@ CacheFileRule parse_file_rule(const toml::table& table, const fs::path& source) 
 }
 
 CacheDirectoryRule parse_directory_rule(const toml::table& table, const fs::path& source) {
-    check_keys(table, source, {"version", "type", "id", "label", "root", "directories",
+    check_keys(table, source, {"version", "type", "id", "label", "base", "root", "directories",
                                "required_file", "keep", "labels"});
     CacheDirectoryRule rule;
     rule.id = string_field(table, source, "id");
     rule.label = localized_label(table, source);
-    rule.root = relative_path(string_field(table, source, "root"), source, "root");
+    rule.base = parse_cache_base(table, source);
+    rule.root = rule_root(string_field(table, source, "root"), source);
     rule.required_file = checked_required_file(table, source);
     rule.keep = parse_keep(table, source);
     rule.directories = parse_directories(table, source);

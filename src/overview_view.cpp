@@ -45,6 +45,10 @@ std::string_view source_label(DiskCategory category) {
     return ui::source_label(category);
 }
 
+std::string_view source_label(const DiskSource& source) {
+    return ui::source_label(source);
+}
+
 std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sources) {
     struct Usage {
         std::uint64_t bytes;
@@ -56,23 +60,9 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
     std::size_t active_source = 0;
     std::jthread scan([&](std::stop_token stop) {
         for (std::size_t index = 0; index < sources.size() && !stop.stop_requested(); ++index) {
-            std::uint64_t bytes = 0;
-            bool partial = false;
-            bool found = false;
-            for (const auto& root : scan_roots(sources[index])) {
-                const auto result = scan_directory(root, {stop, {}});
-                bytes += result.allocated_bytes;
-                partial = partial || result.cancelled || !result.issues.empty();
-                const bool missing = result.entries.empty() && result.issues.size() == 1 &&
-                                     result.issues.front().error == std::errc::no_such_file_or_directory &&
-                                     result.issues.front().path == root;
-                found = found || !missing;
-                if (result.cancelled || stop.stop_requested()) {
-                    break;
-                }
-            }
+            const auto measured = measure_disk_source(sources[index], stop);
             const std::lock_guard lock(usage_mutex);
-            usage[index] = Usage{bytes, partial, !found};
+            usage[index] = Usage{measured.bytes, measured.partial, measured.missing};
             active_source = index + 1;
         }
     });
@@ -127,7 +117,7 @@ std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sou
                     if (!text.empty()) {
                         text += "  ";
                     }
-                    text += source_label(sources[i].category);
+                    text += source_label(sources[i]);
                     text += "  ";
                     if (sources[i].category == DiskCategory::trash && sources[i].roots.size() > 1) {
                         text += trf("trash.overview_locations", sources[i].roots.size());

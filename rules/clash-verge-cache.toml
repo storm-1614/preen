@@ -1,0 +1,10 @@
+version = 1
+type = "directories"
+id = "clash-verge-cache"
+label = "Clash Verge web caches"
+base = "data"
+root = "io.github.clash-verge-rev.clash-verge-rev"
+directories = ['CacheStorage', 'WebKitCache']
+
+[labels]
+zh = "Clash Verge 网页缓存"

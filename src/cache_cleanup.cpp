@@ -68,14 +68,16 @@ bool file_matches(const CacheFileRule& rule, const std::string& name, int fd) {
 bool rule_path_matches(const CacheFileRule& rule, const fs::path& relative) {
     auto part = relative.begin();
     const auto end = relative.end();
-    for (const auto& root_component : rule.root) {
-        if (part == end) {
-            return true;
+    if (rule.root != ".") {
+        for (const auto& root_component : rule.root) {
+            if (part == end) {
+                return true;
+            }
+            if (*part != root_component) {
+                return false;
+            }
+            ++part;
         }
-        if (*part != root_component) {
-            return false;
-        }
-        ++part;
     }
 
     return std::ranges::any_of(rule.directories, [&](const auto& pattern) {
@@ -102,14 +104,16 @@ bool rule_path_matches(const CacheFileRule& rule, const fs::path& relative) {
 bool directory_path_matches(const CacheDirectoryRule& rule, const fs::path& relative) {
     auto part = relative.begin();
     const auto end = relative.end();
-    for (const auto& root_component : rule.root) {
-        if (part == end) {
-            return true;
+    if (rule.root != ".") {
+        for (const auto& root_component : rule.root) {
+            if (part == end) {
+                return true;
+            }
+            if (*part != root_component) {
+                return false;
+            }
+            ++part;
         }
-        if (*part != root_component) {
-            return false;
-        }
-        ++part;
     }
 
     return std::ranges::any_of(rule.directories, [&](const auto& pattern) {
@@ -344,7 +348,7 @@ bool remove_tree_contents(int fd, const fs::path& path, dev_t device, const std:
 
 }  // namespace
 
-bool user_cache_path_supported(const fs::path& relative, const CleanupRules& rules) {
+bool user_cache_path_supported(const fs::path& relative, const CleanupRules& rules, CacheBase base) {
     if (relative.empty() || relative.is_absolute() ||
         std::ranges::any_of(relative, [](const auto& component) {
             return component.empty() || component == "." || component == "..";
@@ -352,11 +356,15 @@ bool user_cache_path_supported(const fs::path& relative, const CleanupRules& rul
         return false;
     }
     return std::ranges::any_of(rules.files, [&](const auto& rule) {
-               return rule_path_matches(rule, relative);
+               return rule.base == base && rule_path_matches(rule, relative);
            }) ||
            std::ranges::any_of(rules.directories, [&](const auto& rule) {
-               return directory_path_matches(rule, relative);
+               return rule.base == base && directory_path_matches(rule, relative);
            });
+}
+
+bool user_cache_path_supported(const fs::path& relative, const CleanupRules& rules) {
+    return user_cache_path_supported(relative, rules, CacheBase::cache);
 }
 
 bool user_cache_path_supported(const fs::path& relative) {
@@ -534,7 +542,8 @@ struct CachePlanBuilder {
         }
         for (const auto& child : directories(position.empty() ? fs::path(".") : position)) {
             if (matches(remaining.front(), child)) {
-                collect(rule, position / child, remaining.subspan(1));
+                collect(rule, position.empty() || position == "." ? fs::path(child) : position / child,
+                        remaining.subspan(1));
             }
         }
     }
@@ -547,7 +556,10 @@ struct CachePlanBuilder {
         }
         for (const auto& child : directories(position.empty() ? fs::path(".") : position)) {
             if (matches(remaining.front(), child)) {
-                collect_directory(rule, position / child, remaining.subspan(1));
+                collect_directory(rule,
+                                  position.empty() || position == "." ? fs::path(child) :
+                                                                        position / child,
+                                  remaining.subspan(1));
             }
         }
     }
@@ -576,17 +588,25 @@ ThumbnailPlan preview_thumbnails(const fs::path& cache_home) {
     return std::move(builder.plan);
 }
 
-FileCleanupPlan preview_user_cache(const fs::path& cache_home, const CleanupRules& rules) {
+FileCleanupPlan preview_user_cache(const fs::path& cache_home, const CleanupRules& rules, CacheBase base) {
     CachePlanBuilder builder(cache_home, ".");
     // Tree rules are applied first so file rules never add candidates that
     // would be deleted as part of a larger directory candidate.
     for (const auto& rule : rules.directories) {
-        builder.apply_directory(rule, rule.root);
+        if (rule.base == base) {
+            builder.apply_directory(rule, rule.root);
+        }
     }
     for (const auto& rule : rules.files) {
-        builder.apply(rule, rule.root);
+        if (rule.base == base) {
+            builder.apply(rule, rule.root);
+        }
     }
     return std::move(builder.plan);
+}
+
+FileCleanupPlan preview_user_cache(const fs::path& cache_home, const CleanupRules& rules) {
+    return preview_user_cache(cache_home, rules, CacheBase::cache);
 }
 
 FileCleanupPlan preview_user_cache(const fs::path& cache_home) {
@@ -745,5 +765,24 @@ CleanupReport clean_user_cache(const FileCleanupPlan& plan, std::span<const std:
 CleanupReport clean_thumbnails(const ThumbnailPlan& plan, std::span<const std::size_t> selected) {
     return clean_user_cache(plan, selected);
 }
+bool clear_directory_contents(const fs::path& directory, std::error_code& error) {
+    std::vector<ScanIssue> issues;
+    auto root = detail::open_root(directory, issues);
+    if (!root) {
+        error = issues.empty() ? system_error(ENOENT) : issues.front().error;
+        return false;
+    }
+    struct stat status {};
+    if (fstat(dirfd(root.get()), &status) == -1) {
+        error = system_error(errno);
+        return false;
+    }
+    if (!S_ISDIR(status.st_mode)) {
+        error = system_error(ENOTDIR);
+        return false;
+    }
+    return remove_tree_contents(dirfd(root.get()), directory, status.st_dev, {}, true, error);
+}
+
 
 }  // namespace preen

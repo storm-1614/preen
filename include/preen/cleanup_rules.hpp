@@ -9,9 +9,16 @@ namespace preen {
 
 using DirectoryPattern = std::vector<std::regex>;
 
+// Where a cache rule's relative root starts. Application caches are not
+// limited to XDG_CACHE_HOME: Chromium-family and Electron apps often keep
+// regenerable data under XDG_CONFIG_HOME, package managers under
+// XDG_DATA_HOME, and Flatpak apps below ~/.var/app.
+enum class CacheBase { cache, data, config, state, flatpak };
+
 struct CacheFileRule {
     std::string id;
     std::string label;
+    CacheBase base = CacheBase::cache;
     std::filesystem::path root;
     std::vector<DirectoryPattern> directories;
     std::regex file_pattern;
@@ -25,6 +32,7 @@ struct CacheFileRule {
 struct CacheDirectoryRule {
     std::string id;
     std::string label;
+    CacheBase base = CacheBase::cache;
     std::filesystem::path root;
     std::vector<DirectoryPattern> directories;
     std::string required_file;

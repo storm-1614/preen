@@ -10,6 +10,7 @@
 #include "preen/settings.hpp"
 #include "preen/scan.hpp"
 #include "preen/trash.hpp"
+#include "preen/system_cache.hpp"
 #include "cleanup_rows.hpp"
 #include "pacman_groups.hpp"
 #include "trash_filter.hpp"
@@ -1768,9 +1769,10 @@ private:
 class CacheCleanupScreen final : public Screen {
 public:
     CacheCleanupScreen(ftxui::ScreenInteractive& screen, fs::path cache_home, fs::path focus,
-                       bool select_focus)
+                       bool select_focus, CacheBase base = CacheBase::cache)
         : screen_(screen), cache_home_(std::move(cache_home)),
-          plan_(preview_user_cache(cache_home_)), selected_(plan_.candidates().size()) {
+          plan_(preview_user_cache(cache_home_, default_cleanup_rules(), base)),
+          selected_(plan_.candidates().size()) {
         const auto& candidates = plan_.candidates();
         if (!focus.empty()) {
             for (std::size_t i = 0; i < candidates.size(); ++i) {
@@ -3934,6 +3936,8 @@ public:
             hint = tr("trash.open_hint");
         } else if (sources_[source_].category == DiskCategory::package_cache) {
             hint = tr("scan.pacman_hint");
+        } else if (sources_[source_].category == DiskCategory::system_cache) {
+            hint = tr("scan.system_cache_hint");
         } else if (sources_[source_].category == DiskCategory::system_logs) {
             hint = tr("log.open_hint");
         }
@@ -4132,7 +4136,10 @@ private:
             return {};
         }
         const auto relative = (root_ / entry).lexically_relative(sources_[source_].root);
-        return preen::user_cache_path_supported(relative) ? relative : fs::path{};
+        return preen::user_cache_path_supported(relative, preen::default_cleanup_rules(),
+                                                sources_[source_].cache_base) ?
+                   relative :
+                   fs::path{};
     }
 
     Transition open_cleanup(bool select_entry) {
@@ -4150,7 +4157,7 @@ private:
                 focus = cleanup_path({});
             }
             return Transition::push(std::make_unique<CacheCleanupScreen>(
-                screen_, source.root, focus, select_entry));
+                screen_, source.root, focus, select_entry, source.cache_base));
         }
         if (source.category == DiskCategory::trash && !select_entry) {
             const auto roots = discover_trash_roots();
@@ -4213,6 +4220,249 @@ private:
     std::string notice_;
     ScanJob job_;
     PreviewCache preview_cache_;
+    VimState vim_;
+};
+
+class SystemCacheScreen final : public Screen {
+public:
+    SystemCacheScreen(ftxui::ScreenInteractive& screen,
+                      SystemCacheRunner runner = run_system_cache_command)
+        : screen_(screen), runner_(std::move(runner)), entries_(discover_system_caches()),
+          selected_(entries_.size()) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        const int height = size.height;
+        const int width = size.width;
+        if (height <= 0) {
+            return ftxui::text("");
+        }
+        if (height < 8) {
+            return ftxui::vbox({footer_notice(tr("common.window_back"))});
+        }
+
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("system_cache.title")));
+        if (page_ == Page::report) {
+            const auto cleaned = static_cast<std::size_t>(
+                std::ranges::count_if(*report_, [](const auto& outcome) { return outcome.cleaned; }));
+            lines.push_back(footer_line(trf("system_cache.result", cleaned, report_->size()),
+                                        cleaned == report_->size() ? ftxui::Color::GreenLight :
+                                                                     ftxui::Color::YellowLight));
+            lines.push_back(footer_hint(tr("system_cache.report_keys")));
+        } else if (page_ == Page::confirm) {
+            lines.push_back(footer_line(
+                trf("system_cache.confirm_summary", selected_count_, preen::format_bytes(estimated_)),
+                ftxui::Color::Yellow));
+            lines.push_back(footer_line(tr("system_cache.confirm"), ftxui::Color::Yellow));
+            lines.push_back(footer_hint(tr("system_cache.auth")));
+        } else {
+            lines.push_back(footer_hint(
+                trf("system_cache.summary", selected_count_, preen::format_bytes(estimated_))));
+            lines.push_back(footer_line(tr("system_cache.columns"), ftxui::Color::Cyan));
+        }
+
+        const auto capacity = page_capacity(height, page_ == Page::list ? 6 : 5);
+        const auto visible = static_cast<std::size_t>(capacity);
+        const auto rows = row_count();
+        const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
+        std::vector<Element> row_elements;
+        for (std::size_t index = first; index < rows && index - first < visible; ++index) {
+            if (page_ == Page::report) {
+                const auto& outcome = (*report_)[index];
+                std::string text = std::string(outcome.cleaned ? tr("system_cache.cleaned") :
+                                                                tr("system_cache.failed"));
+                text += "  " + system_cache_label(outcome.id);
+                if (!outcome.error.empty()) {
+                    text += "  (" + outcome.error + ")";
+                }
+                row_elements.push_back(text_row(std::move(text), index == current_,
+                                                outcome.cleaned ? ftxui::Color::GreenLight :
+                                                                  ftxui::Color::RedLight));
+            } else if (page_ == Page::confirm) {
+                const auto& entry = entries_[confirmed_[index]];
+                row_elements.push_back(list_row("", preen::ui::size_column(entry.bytes),
+                                                system_cache_label(entry.id) + "  " +
+                                                    entry.path.native(),
+                                                index == current_, ftxui::Color::White));
+            } else {
+                const auto& entry = entries_[index];
+                const std::string marker = selected_[index] ? "[x] " : "[ ] ";
+                std::string text = system_cache_label(entry.id) + "  " + entry.path.native();
+                if (entry.issues != 0) {
+                    text += "  (" + trf("system_cache.issues", entry.issues) + ")";
+                }
+                row_elements.push_back(list_row(marker, preen::ui::size_column(entry.bytes),
+                                                std::move(text), index == current_,
+                                                ftxui::Color::White,
+                                                selected_[index] ? ftxui::Color::Green :
+                                                                   ftxui::Color::GrayDark));
+            }
+        }
+        lines.push_back(flex_rows(std::move(row_elements)));
+        if (entries_.empty() && page_ == Page::list) {
+            lines.push_back(footer_line(tr("system_cache.nothing"), ftxui::Color::Yellow));
+        }
+        if (page_ == Page::confirm) {
+            lines.push_back(action_bar(tr("system_cache.confirm_keys"), width));
+        } else if (page_ == Page::report) {
+            lines.push_back(footer_line(tr("system_cache.report_keys")));
+        } else {
+            lines.push_back(notice_.empty() ? footer_line(tr("system_cache.keys")) :
+                                              footer_notice(notice_));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Custom) {
+            return {};
+        }
+        if (is_char(event, "q")) {
+            return Transition::pop(executed_);
+        }
+        if (event == Event::Escape || is_char(event, "h")) {
+            if (page_ == Page::confirm) {
+                page_ = Page::list;
+                current_ = confirm_cursor_;
+                notice_.clear();
+            } else {
+                return Transition::pop(executed_);
+            }
+            return {};
+        }
+        if (page_ == Page::report) {
+            return {};
+        }
+        auto motion = vim_.feed(event);
+        if (motion.handled) {
+            if (motion.kind != VimState::Kind::none) {
+                apply_motion(current_, static_cast<int>(row_count()),
+                             page_capacity(view_size(screen_).height,
+                                           page_ == Page::list ? 6 : 5),
+                             motion);
+            }
+            return {};
+        }
+        if (page_ == Page::confirm) {
+            if (is_char(event, "y") && !confirmed_.empty()) {
+                execute();
+            }
+            return {};
+        }
+        if (is_char(event, " ")) {
+            toggle(current_);
+        } else if (is_char(event, "a")) {
+            const bool mark = !std::ranges::all_of(selected_, [](bool value) { return value; });
+            for (std::size_t index = 0; index < selected_.size(); ++index) {
+                set_selected(index, mark);
+            }
+        } else if (is_char(event, "d")) {
+            confirm();
+        }
+        return {};
+    }
+
+private:
+    enum class Page { list, confirm, report };
+
+    [[nodiscard]] std::size_t row_count() const {
+        switch (page_) {
+        case Page::list:
+            return entries_.size();
+        case Page::confirm:
+            return confirmed_.size();
+        case Page::report:
+            return report_ ? report_->size() : 0;
+        }
+        return 0;
+    }
+
+    void set_selected(std::size_t index, bool value) {
+        if (index >= selected_.size() || selected_[index] == value) {
+            return;
+        }
+        selected_[index] = value;
+        if (value) {
+            ++selected_count_;
+            estimated_ += entries_[index].bytes;
+        } else {
+            --selected_count_;
+            estimated_ -= entries_[index].bytes;
+        }
+    }
+
+    void toggle(std::size_t index) {
+        if (index < selected_.size()) {
+            set_selected(index, !selected_[index]);
+        }
+    }
+
+    void confirm() {
+        if (selected_count_ == 0) {
+            notice_ = tr("system_cache.no_selection");
+            return;
+        }
+        confirmed_.clear();
+        for (std::size_t index = 0; index < selected_.size(); ++index) {
+            if (selected_[index]) {
+                confirmed_.push_back(index);
+            }
+        }
+        notice_.clear();
+        confirm_cursor_ = current_;
+        current_ = 0;
+        page_ = Page::confirm;
+    }
+
+    void execute() {
+        std::vector<SystemCacheEntry> chosen;
+        for (const auto index : confirmed_) {
+            chosen.push_back(entries_[index]);
+        }
+        report_ = clean_system_caches(chosen, terminal_runner());
+        page_ = Page::report;
+        current_ = 0;
+        executed_ = true;
+    }
+
+    SystemCacheRunner terminal_runner() {
+        return [this](std::span<const std::string> arguments, bool interactive) {
+            if (!interactive) {
+                return runner_(arguments, false);
+            }
+            executed_ = true;
+            CommandOutput result{};
+            auto restored = screen_.WithRestoredIO([&] {
+                result = runner_(arguments, true);
+                if (result.status != 0) {
+                    std::fputs(tr("system_cache.return_after_failure").c_str(), stderr);
+                    std::fputc('\n', stderr);
+                    std::fflush(stderr);
+                    int key;
+                    do {
+                        key = std::getchar();
+                    } while (key != '\n' && key != EOF);
+                }
+            });
+            restored();
+            return result;
+        };
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    SystemCacheRunner runner_;
+    std::vector<SystemCacheEntry> entries_;
+    std::vector<bool> selected_;
+    std::size_t selected_count_ = 0;
+    std::uint64_t estimated_ = 0;
+    std::size_t current_ = 0;
+    std::size_t confirm_cursor_ = 0;
+    std::vector<std::size_t> confirmed_;
+    std::optional<std::vector<SystemCacheOutcome>> report_;
+    Page page_ = Page::list;
+    std::string notice_;
+    bool executed_ = false;
     VimState vim_;
 };
 
@@ -4345,6 +4595,9 @@ public:
                 return {};
             }
             const auto selected = current_;
+            if (sources_[selected].category == DiskCategory::system_cache) {
+                return Transition::push(std::make_unique<SystemCacheScreen>(screen_));
+            }
             if (sources_[selected].category == DiskCategory::trash) {
                 const auto roots = discover_trash_roots();
                 if (roots.size() > 1) {
@@ -4381,26 +4634,10 @@ private:
         worker_ = std::jthread([this](std::stop_token stop) {
             try {
                 for (std::size_t index = 0; index < sources_.size() && !stop.stop_requested(); ++index) {
-                    std::uint64_t bytes = 0;
-                    bool partial = false;
-                    bool found = false;
-                    for (const auto& root : scan_roots(sources_[index])) {
-                        const auto result = scan_directory(root, {stop, {}});
-                        bytes += result.allocated_bytes;
-                        partial = partial || result.cancelled || !result.issues.empty();
-                        const bool missing = result.entries.empty() && result.issues.size() == 1 &&
-                                             result.issues.front().error ==
-                                                 std::errc::no_such_file_or_directory &&
-                                             result.issues.front().path == root;
-                        found = found || !missing;
-                        screen_.PostEvent(Event::Custom);
-                        if (result.cancelled || stop.stop_requested()) {
-                            break;
-                        }
-                    }
+                    const auto measured = measure_disk_source(sources_[index], stop);
                     {
                         const std::lock_guard lock(mutex_);
-                        usage_[index] = Usage{bytes, partial, !found};
+                        usage_[index] = Usage{measured.bytes, measured.partial, measured.missing};
                         active_ = index + 1;
                     }
                     screen_.PostEvent(Event::Custom);

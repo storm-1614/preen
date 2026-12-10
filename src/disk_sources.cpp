@@ -1,4 +1,7 @@
 #include "preen/disk_sources.hpp"
+#include "preen/cache_cleanup.hpp"
+#include "preen/system_cache.hpp"
+#include "preen/i18n.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -25,6 +28,22 @@ fs::path xdg_home(const char* variable, const fs::path& fallback) {
         return fs::path(home) / fallback;
     }
     return {};
+}
+
+std::string_view cache_location_label(CacheBase base) {
+    switch (base) {
+    case CacheBase::cache:
+        return tr("source.application_cache");
+    case CacheBase::data:
+        return tr("source.application_data_cache");
+    case CacheBase::config:
+        return tr("source.application_config_cache");
+    case CacheBase::state:
+        return tr("source.application_state_cache");
+    case CacheBase::flatpak:
+        return tr("source.flatpak_cache");
+    }
+    return tr("source.application_cache");
 }
 
 fs::path mounts_location() {
@@ -139,13 +158,62 @@ std::vector<TrashRoot> discover_trash_roots(const fs::path& mounts) {
     return roots;
 }
 
+std::vector<CacheLocation> discover_cache_locations() {
+    std::vector<CacheLocation> locations;
+    std::set<std::pair<CacheBase, fs::path>> seen;
+    const auto add = [&](CacheBase base, fs::path path) {
+        if (path.empty()) {
+            return;
+        }
+        auto key = std::pair{base, path.lexically_normal()};
+        if (seen.insert(std::move(key)).second) {
+            locations.push_back({base, std::move(path)});
+        }
+    };
+
+    add(CacheBase::cache, xdg_home("XDG_CACHE_HOME", ".cache"));
+    add(CacheBase::data, xdg_home("XDG_DATA_HOME", ".local/share"));
+    add(CacheBase::config, xdg_home("XDG_CONFIG_HOME", ".config"));
+    add(CacheBase::state, xdg_home("XDG_STATE_HOME", ".local/state"));
+    if (const auto* home = std::getenv("HOME"); home != nullptr && fs::path(home).is_absolute()) {
+        add(CacheBase::flatpak, fs::path(home) / ".var/app");
+    }
+    return locations;
+}
+
 std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run) {
     std::vector<DiskSource> sources;
-    if (const auto cache = xdg_home("XDG_CACHE_HOME", ".cache"); !cache.empty()) {
-        sources.push_back({DiskCategory::application_cache, cache});
+    const auto& rules = default_cleanup_rules();
+    const auto has_rules = [&](CacheBase base) {
+        return std::ranges::any_of(rules.files, [&](const auto& rule) { return rule.base == base; }) ||
+               std::ranges::any_of(rules.directories, [&](const auto& rule) {
+                   return rule.base == base;
+               });
+    };
+    for (const auto& location : discover_cache_locations()) {
+        // Do not add an overview row for a base no rule can clean; it would
+        // only ever show zero bytes.
+        if (!has_rules(location.base)) {
+            continue;
+        }
+        const bool mixed_root = location.base != CacheBase::cache;
+        sources.push_back({DiskCategory::application_cache, location.path, {}, location.base,
+                           std::string(cache_location_label(location.base)), mixed_root});
     }
     for (const auto& path : pacman_directories(run).paths) {
         sources.push_back({DiskCategory::package_cache, path});
+    }
+    std::vector<fs::path> system_roots;
+    for (const auto& entry : system_cache_whitelist()) {
+        std::error_code error;
+        const auto status = fs::symlink_status(entry.path, error);
+        if (!error && fs::is_directory(status)) {
+            system_roots.push_back(entry.path);
+        }
+    }
+    if (!system_roots.empty()) {
+        sources.push_back({DiskCategory::system_cache, "/var/cache", std::move(system_roots),
+                           CacheBase::cache, std::string(tr("source.system_cache"))});
     }
     sources.push_back({DiskCategory::system_logs, "/var/log"});
     sources.push_back({DiskCategory::temporary_files, "/var/tmp"});
@@ -160,6 +228,40 @@ std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run) {
         sources.push_back({DiskCategory::trash, roots.front(), std::move(roots)});
     }
     return sources;
+}
+
+DiskSourceUsage measure_disk_source(const DiskSource& source, std::stop_token stop) {
+    if (stop.stop_requested()) {
+        return {0, true, false};
+    }
+    if (source.category == DiskCategory::application_cache && source.cache_usage_only) {
+        const auto plan = preview_user_cache(source.root, default_cleanup_rules(), source.cache_base);
+        std::uint64_t bytes = 0;
+        for (const auto& candidate : plan.candidates()) {
+            bytes += candidate.estimated_bytes;
+        }
+        const bool missing = plan.candidates().empty() && plan.issues().size() == 1 &&
+                             plan.issues().front().error == std::errc::no_such_file_or_directory &&
+                             plan.issues().front().path == source.root;
+        return {bytes, !plan.issues().empty(), missing};
+    }
+
+    std::uint64_t bytes = 0;
+    bool partial = false;
+    bool found = false;
+    for (const auto& root : scan_roots(source)) {
+        const auto result = scan_directory(root, {stop, {}});
+        bytes += result.allocated_bytes;
+        partial = partial || result.cancelled || !result.issues.empty();
+        const bool missing = result.entries.empty() && result.issues.size() == 1 &&
+                             result.issues.front().error == std::errc::no_such_file_or_directory &&
+                             result.issues.front().path == root;
+        found = found || !missing;
+        if (result.cancelled || stop.stop_requested()) {
+            break;
+        }
+    }
+    return {bytes, partial, !found};
 }
 
 }  // namespace preen

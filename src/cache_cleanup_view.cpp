@@ -22,8 +22,9 @@ std::string_view outcome_label(CleanupState state) {
 }  // namespace
 
 bool show_user_cache_cleanup(const std::filesystem::path& cache_home,
-                             const std::filesystem::path& focus, bool select_focus) {
-    const auto plan = preview_user_cache(cache_home);
+                             const std::filesystem::path& focus, bool select_focus,
+                             CacheBase base) {
+    const auto plan = preview_user_cache(cache_home, default_cleanup_rules(), base);
     const auto& candidates = plan.candidates();
     const auto& issues = plan.issues();
     std::vector<bool> selected(candidates.size());
