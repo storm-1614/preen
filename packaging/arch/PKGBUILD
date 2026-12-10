@@ -1,0 +1,50 @@
+# Maintainer: storm-1614 <storm1614@outlook.com>
+pkgname=preen
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='TUI for inspecting and cleaning application caches, packages, logs, and disk usage on Arch Linux'
+arch=('x86_64')
+url='https://github.com/storm-1614/preen'
+license=('MIT')
+depends=(
+  'glibc'
+  'libgcc'
+  'libjpeg-turbo'
+  'libpng'
+  'libstdc++'
+  'ncurses'
+  'sqlite'
+  'tomlplusplus'
+)
+makedepends=('cmake' 'ninja' 'pkgconf')
+optdepends=(
+  'pacman-contrib: Pacman package cache cleanup'
+  'sudo: privileged system cache and log cleanup'
+)
+_ftxui_ver=6.1.9
+source=(
+  "$pkgname-$pkgver.tar.gz::https://github.com/storm-1614/preen/archive/refs/tags/v$pkgver/$pkgname-$pkgver.tar.gz"
+  "FTXUI-$_ftxui_ver.tar.gz::https://github.com/ArthurSonzogni/FTXUI/archive/refs/tags/v$_ftxui_ver/FTXUI-$_ftxui_ver.tar.gz"
+)
+sha256sums=(
+  'dfc893a9038815dcb45b03602e0ca01e2d8191b99fd44a4ce9e0838828c16688'
+  '45819c1e54914783d4a1ca5633885035d74146778a1f74e1213cdb7b76340e71'
+)
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DPREEN_DATA_DIR=/usr/share/preen \
+    -DPREEN_DEV_DATA=OFF \
+    -DPREEN_FTXUI=ON \
+    -DFETCHCONTENT_SOURCE_DIR_FTXUI="$srcdir/FTXUI-$_ftxui_ver" \
+    -DBUILD_TESTING=OFF \
+    -Wno-dev
+  cmake --build build --parallel
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}
