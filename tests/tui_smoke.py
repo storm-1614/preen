@@ -36,6 +36,7 @@ def main():
         folder_selection = mode == "folder_cleanup"
         cleanup = mode in {"cleanup", "folder_cleanup"}
         yay_cleanup = mode == "yay_cleanup"
+        about_mode = mode == "about"
         english = mode in {"english", "language_fallback"}
         if yay_cleanup or english:
             project = root / "yay" / "example"
@@ -75,7 +76,7 @@ def main():
             else:
                 environment["PREEN_LANG"] = "zh-CN"
             arguments = [sys.argv[1], "--ui=ncurses"]
-            if not (cleanup or yay_cleanup or english):
+            if not (cleanup or yay_cleanup or english or about_mode):
                 arguments.append(str(root))
             with subprocess.Popen(
                 arguments,
@@ -87,7 +88,13 @@ def main():
                 os.close(slave)
                 slave = -1
                 try:
-                    if english:
+                    if about_mode:
+                        expect_output(master, "理羽 · 存储总览".encode())
+                        os.write(master, b"a")
+                        expect_output(master, "关于 preen".encode())
+                        os.write(master, b"\r")
+                        expect_output(master, "理羽 · 存储总览".encode())
+                    elif english:
                         expect_output(master, "preen · Storage overview".encode())
                         os.write(master, b"\r")
                         expect_output(master, b"Space select")

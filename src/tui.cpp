@@ -1,6 +1,7 @@
 #include "preen/cache_cleanup.hpp"
 #include "preen/i18n.hpp"
 #include "preen/settings.hpp"
+#include "preen/version.hpp"
 #include "tui_run.hpp"
 
 #include <algorithm>
@@ -34,6 +35,22 @@ struct Options {
     std::string theme = "dark";
     bool help = false;
 };
+
+// Version output must not depend on user settings or translation catalogs, so
+// answer it before either is loaded. `--` ends option parsing.
+bool print_version_if_requested(int argc, char** argv) {
+    for (int index = 1; index < argc; ++index) {
+        const std::string_view argument(argv[index]);
+        if (argument == "--") {
+            break;
+        }
+        if (argument == "--version" || argument == "-v") {
+            std::cout << preen::version_line() << '\n';
+            return true;
+        }
+    }
+    return false;
+}
 
 std::string folded(std::string_view text) {
     std::string result(text);
@@ -140,6 +157,9 @@ Options parse_options(int argc, char** argv, const preen::UserSettings& settings
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (print_version_if_requested(argc, argv)) {
+        return 0;
+    }
     std::setlocale(LC_ALL, "");
     try {
         auto settings = preen::load_settings(preen::settings_path());

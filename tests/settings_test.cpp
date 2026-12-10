@@ -1,3 +1,4 @@
+#include "preen/cleanup_rules.hpp"
 #include "preen/settings.hpp"
 
 #include <filesystem>
@@ -61,6 +62,15 @@ int main() {
         const auto broken = preen::load_settings(path);
         require(broken.theme == "dark" && broken.language.empty(),
                 "invalid config should fall back to defaults");
+
+        preen::set_enabled_rule_ids({"desktop-thumbnails", "yay-build-dirs"});
+        const auto& rules = preen::default_cleanup_rules();
+        require(rules.files.size() == 1 && rules.files.front().id == "desktop-thumbnails",
+                "enabled file rules should be filtered");
+        require(rules.directories.size() == 1 &&
+                    rules.directories.front().id == "yay-build-dirs",
+                "enabled directory rules should be filtered");
+        require(rules.logs.empty(), "disabled log rules should be filtered");
 
         std::error_code ignored;
         fs::remove_all(directory, ignored);

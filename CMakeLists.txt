@@ -1,10 +1,36 @@
 cmake_minimum_required(VERSION 3.20)
-project(preen LANGUAGES CXX)
+project(preen VERSION 0.5.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate the compilation database")
+
+# Record the short Git revision for the About page. A dirty tree is marked so
+# a locally built binary never claims to be an exact release commit.
+set(PREEN_GIT_REVISION "")
+find_package(Git QUIET)
+if(Git_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE PREEN_GIT_RESULT
+        OUTPUT_VARIABLE PREEN_GIT_REVISION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(NOT PREEN_GIT_RESULT EQUAL 0)
+        set(PREEN_GIT_REVISION "")
+    else()
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" diff-index --quiet HEAD --
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            RESULT_VARIABLE PREEN_GIT_DIRTY
+            ERROR_QUIET)
+        if(PREEN_GIT_DIRTY EQUAL 1)
+            string(APPEND PREEN_GIT_REVISION "-dirty")
+        endif()
+    endif()
+endif()
 
 find_package(tomlplusplus CONFIG REQUIRED)
 find_package(SQLite3 REQUIRED)
@@ -13,6 +39,7 @@ add_library(preen_core
     src/scan.cpp
     src/large_files.cpp
     src/cache_cleanup.cpp
+    src/app_cleanup.cpp
     src/pacman_cleanup.cpp
     src/installed_packages.cpp
     src/journal_cleanup.cpp
@@ -23,6 +50,7 @@ add_library(preen_core
     src/disk_sources.cpp
     src/cleanup_rules.cpp
     src/i18n.cpp
+    src/about.cpp
     src/trash.cpp
     src/settings.cpp
     src/file_preview.cpp)
@@ -32,6 +60,9 @@ target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus SQLite::SQLi
 target_compile_definitions(preen_core PRIVATE
     PREEN_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
     PREEN_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
+target_compile_definitions(preen_core PUBLIC
+    PREEN_VERSION="${PROJECT_VERSION}"
+    PREEN_GIT_REVISION="${PREEN_GIT_REVISION}")
 target_compile_options(preen_core PRIVATE -Wall -Wextra -Wpedantic)
 
 # Thumbnails in the TUI detail pane are optional so an offline or minimal
@@ -69,7 +100,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/overview_view.cpp src/trash_view.cpp src/large_files_view.cpp src/system_cache_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/large_files_view.cpp src/overview_view.cpp src/trash_view.cpp src/system_cache_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -105,6 +136,12 @@ if(BUILD_TESTING)
     add_executable(settings_test tests/settings_test.cpp)
     target_link_libraries(settings_test PRIVATE preen_core)
     add_test(NAME user_settings COMMAND settings_test)
+    add_executable(version_test tests/version_test.cpp)
+    target_link_libraries(version_test PRIVATE preen_core)
+    add_test(NAME version_metadata COMMAND version_test)
+    add_executable(about_test tests/about_test.cpp)
+    target_link_libraries(about_test PRIVATE preen_core)
+    add_test(NAME about_page COMMAND about_test)
     add_executable(disk_sources_test tests/disk_sources_test.cpp)
     target_link_libraries(disk_sources_test PRIVATE preen_core)
     add_test(NAME disk_sources COMMAND disk_sources_test)
@@ -126,6 +163,10 @@ if(BUILD_TESTING)
     add_executable(thumbnail_test tests/thumbnail_test.cpp)
     target_link_libraries(thumbnail_test PRIVATE preen_core)
     add_test(NAME thumbnail_cleanup COMMAND thumbnail_test)
+    add_executable(app_cleanup_test tests/app_cleanup_test.cpp)
+    target_link_libraries(app_cleanup_test PRIVATE preen_core)
+    add_test(NAME app_cleanup COMMAND app_cleanup_test)
+    set_tests_properties(app_cleanup PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     add_executable(cache_locations_test tests/cache_locations_test.cpp)
     target_link_libraries(cache_locations_test PRIVATE preen_core)
     add_test(NAME cache_locations COMMAND cache_locations_test)
@@ -193,8 +234,12 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> english)
         add_test(NAME tui_language_fallback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> language_fallback)
+        add_test(NAME tui_about_ncurses COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_smoke.py $<TARGET_FILE:preen> about)
         add_test(NAME tui_large_files_ncurses COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/large_files_smoke.py $<TARGET_FILE:preen> ncurses)
+        add_test(NAME tui_app_cleanup_ncurses COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/app_cleanup_smoke.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)
             add_test(NAME tui_large_files_ftxui COMMAND ${Python3_EXECUTABLE} -B
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/large_files_smoke.py $<TARGET_FILE:preen> ftxui)
@@ -204,10 +249,10 @@ if(BUILD_TESTING)
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)
-            set(ftxui_modes colors default environment help help_zh help_prompt theme
-                theme_cli filter_browse filter_cache settings_theme settings_language
-                settings_frontend navigation detail_pane detail_narrow detail_preview
-                vim_motion cleanup yay_directory trash system_logs)
+            set(ftxui_modes colors default environment help help_zh about about_zh
+                help_prompt theme theme_cli filter_browse filter_cache settings_theme
+                settings_language settings_frontend navigation detail_pane detail_narrow
+                detail_preview vim_motion cleanup yay_directory trash system_logs app_cleanup)
             if(PNG_FOUND)
                 list(APPEND ftxui_modes detail_thumbnail)
             endif()

@@ -588,6 +588,18 @@ ThumbnailPlan preview_thumbnails(const fs::path& cache_home) {
     return std::move(builder.plan);
 }
 
+FileCleanupPlan preview_directory_cleanup(const fs::path& directory, const std::string& label) {
+    if (!directory.is_absolute() || directory == directory.root_path() ||
+        directory.filename().empty()) {
+        return {};
+    }
+    CachePlanBuilder builder(directory.parent_path(), ".");
+    CacheDirectoryRule rule;
+    rule.label = label;
+    builder.capture_directory(directory.filename(), rule);
+    return std::move(builder.plan);
+}
+
 FileCleanupPlan preview_user_cache(const fs::path& cache_home, const CleanupRules& rules, CacheBase base) {
     CachePlanBuilder builder(cache_home, ".");
     // Tree rules are applied first so file rules never add candidates that

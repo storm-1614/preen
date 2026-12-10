@@ -1,0 +1,31 @@
+version = 1
+id = "telegram"
+name = "Telegram Desktop"
+processes = ["telegram-desktop", "telegram", "org.telegram.desktop"]
+
+[labels]
+zh = "Telegram Desktop"
+
+[[targets]]
+kind = "cache"
+label = "Media and file cache"
+paths = [
+    "~/.local/share/TelegramDesktop/tdata/user_data/cache",
+    "~/.local/share/TelegramDesktop/tdata/user_data/media_cache",
+    "~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/user_data/cache",
+    "~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/user_data/media_cache",
+]
+
+[targets.labels]
+zh = "媒体和文件缓存"
+
+[[targets]]
+kind = "logs"
+label = "Logs"
+paths = [
+    "~/.local/share/TelegramDesktop/tdata/logs",
+    "~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/logs",
+]
+
+[targets.labels]
+zh = "日志"

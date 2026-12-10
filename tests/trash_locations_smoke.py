@@ -76,7 +76,7 @@ def main():
             os.close(slave)
             try:
                 expect_all(master, [b"Storage overview"])
-                os.write(master, b"j" * 64 + b"kk\r")
+                os.write(master, b"j" * 64 + b"kkk\r")
                 expect_all(master, [b"Trash locations", b"Home trash",
                                     f".Trash-{os.geteuid()}".encode()])
                 os.write(master, b"j\r")

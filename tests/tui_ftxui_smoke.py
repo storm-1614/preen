@@ -229,6 +229,40 @@ def help_page(binary, root, language):
         os.close(master)
 
 
+def about_page(binary, root, language):
+    (root / "root-file").write_bytes(b"x")
+    environment = base_environment(PREEN_LANG=language)
+    environment.pop("PREEN_TUI", None)
+    master, process = open_terminal([binary, str(root)], environment)
+    title = "关于 preen".encode() if language == "zh-CN" else b"About preen"
+    version = "版本".encode() if language == "zh-CN" else b"Version"
+    star = "点个 Star".encode() if language == "zh-CN" else b"Star it on GitHub"
+    help_title = "键位帮助".encode() if language == "zh-CN" else b"Keyboard help"
+    try:
+        expect_output(master, b"root-file")
+        os.write(master, b"A")
+        expect_all(
+            master,
+            [title, version, b"MIT", b"https://github.com/storm-1614/preen", star],
+        )
+        os.write(master, b"?")
+        expect_output(master, help_title)
+        os.write(master, b"q")
+        expect_output(master, title)
+        os.write(master, b"A")
+        expect_output(master, b"root-file")
+        os.write(master, b"A")
+        expect_output(master, title)
+        os.write(master, b"\x1b")
+        expect_output(master, b"root-file")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
 def help_prompt(binary, root):
     trash_root = root / "Trash"
     (trash_root / "files").mkdir(parents=True)
@@ -247,7 +281,7 @@ def help_prompt(binary, root):
     master, process = open_terminal([binary], environment)
     try:
         expect_output(master, b"Trash")
-        os.write(master, b"j" * 64 + b"kk\r")
+        os.write(master, b"j" * 64 + b"kkk\r")
         if expect_any(master, [b"Trash locations", b"Newest deletions first"]) == b"Trash locations":
             os.write(master, b"\r")
             expect_output(master, b"Newest deletions first")
@@ -683,7 +717,7 @@ def trash(binary, root):
     )
     try:
         expect_output(master, b"Trash")
-        os.write(master, b"j" * 64 + b"kk\r")
+        os.write(master, b"j" * 64 + b"kkk\r")
         if expect_any(master, [b"Trash locations", b"Newest deletions first"]) == b"Trash locations":
             os.write(master, b"\r")
             expect_output(master, b"Newest deletions first")
@@ -703,6 +737,7 @@ def trash(binary, root):
         if process.poll() is None:
             process.kill()
         os.close(master)
+
 
 
 def system_logs(binary, root):
@@ -744,7 +779,7 @@ timestamp_format = "%Y-%m-%dT%H:%M:%S%z"
         expect_output(master, b"Storage overview")
         # Move to the bottom and back past Large files, Installed software,
         # Specific software, Trash and Disk temporary files to System logs.
-        os.write(master, b"Gkkkk")
+        os.write(master, b"Gkkkkk")
         time.sleep(0.2)
         os.write(master, b"\r")
         expect_output(master, b"System logs  /var/log")
@@ -764,6 +799,98 @@ timestamp_format = "%Y-%m-%dT%H:%M:%S%z"
         os.write(master, b"qq")
         assert process.wait(timeout=4) == 0
         assert log.read_text() == f"header\n[{new}] new\n"
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def app_cleanup(binary, root):
+    home = root / "home"
+    rules = root / "rules"
+    (rules / "apps").mkdir(parents=True)
+    (rules / "pacman.toml").write_text('version = 1\ntype = "pacman"\nkeep = 2\n')
+    (rules / "apps" / "qq.toml").write_text(
+        'version = 1\n'
+        'id = "qq"\n'
+        'name = "QQ"\n'
+        '[[targets]]\n'
+        'kind = "chat_history"\n'
+        'paths = ["~/.config/QQ/nt_qq_*/nt_db"]\n'
+        '[[targets]]\n'
+        'kind = "chat_media"\n'
+        'paths = ["~/.config/QQ/nt_qq_*/nt_data/Pic"]\n'
+        '[[targets]]\n'
+        'kind = "cache"\n'
+        'paths = ["~/.config/QQ/Cache"]\n'
+    )
+    database = home / ".config/QQ/nt_qq_test/nt_db"
+    picture = home / ".config/QQ/nt_qq_test/nt_data/Pic"
+    cache = home / ".config/QQ/Cache"
+    for directory in (database, picture, cache):
+        directory.mkdir(parents=True)
+    (database / "message.db").write_bytes(b"x" * 8192)
+    (picture / "photo.jpg").write_bytes(b"x" * 8192)
+    (cache / "cache.bin").write_bytes(b"x" * 8192)
+    recent = picture / "recent.txt"
+    recent.write_text("recent preview line\n")
+    old = picture / "old.txt"
+    old.write_text("half year old text\n")
+    now = time.time()
+    os.utime(picture / "photo.jpg", (now - 3 * 86400, now - 3 * 86400))
+    os.utime(recent, (now - 86400, now - 86400))
+    os.utime(old, (now - 200 * 86400, now - 200 * 86400))
+
+    environment = base_environment(
+        HOME=str(home),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        PREEN_RULES_DIR=str(rules),
+    )
+    master, process = open_terminal([binary, "--ui=ftxui"], environment)
+    try:
+        expect_output(master, b"Storage overview")
+        os.write(master, b"Gkk\r")
+        expect_output(master, b"Specific software cleanup")
+        expect_all(master, [b"Chat history", b"Chat media", b"Cache"])
+        os.write(master, b"j")
+        time.sleep(0.2)
+        os.write(master, b"l")
+        expect_all(master, [b"Files by time", b"recent preview line", b">6m"])
+        os.write(master, b"]")
+        expect_output(master, b"Older than 6 months")
+        os.write(master, b"q")
+        expect_output(master, b"Specific software cleanup")
+        os.write(master, b"k")
+        time.sleep(0.2)
+        os.write(master, b" ")
+        os.write(master, b"d")
+        expect_output(master, b"Permanently delete")
+        os.write(master, b"y")
+        expect_output(master, b"Removed 1 of 1")
+        assert not database.exists()
+        assert (picture / "photo.jpg").exists()
+        assert (cache / "cache.bin").exists()
+        os.write(master, b"q")
+        expect_output(master, b"Storage overview")
+        os.write(master, b"Gkk\r")
+        expect_output(master, b"Specific software cleanup")
+        expect_output(master, b"Chat media")
+        os.write(master, b"l")
+        expect_output(master, b"recent.txt")
+        os.write(master, b" ")
+        os.write(master, b"d")
+        expect_output(master, b"Move the selected files to Trash?")
+        os.write(master, b"y")
+        expect_output(master, b"Moved 1 of 1")
+        assert not recent.exists()
+        os.write(master, b"q")
+        expect_output(master, b"Specific software cleanup")
+        os.write(master, b"q")
+        expect_output(master, b"Storage overview")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
     finally:
         if process.poll() is None:
             process.kill()
@@ -796,6 +923,10 @@ def main():
             help_page(binary, root, "en")
         elif mode == "help_zh":
             help_page(binary, root, "zh-CN")
+        elif mode == "about":
+            about_page(binary, root, "en")
+        elif mode == "about_zh":
+            about_page(binary, root, "zh-CN")
         elif mode == "help_prompt":
             help_prompt(binary, root)
         elif mode == "theme":
@@ -824,6 +955,8 @@ def main():
             trash(binary, root)
         elif mode == "system_logs":
             system_logs(binary, root)
+        elif mode == "app_cleanup":
+            app_cleanup(binary, root)
         else:
             raise SystemExit(f"unknown mode {mode}")
 

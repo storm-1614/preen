@@ -1,0 +1,34 @@
+version = 1
+id = "slack"
+name = "Slack"
+processes = ["slack", "com.slack.slack"]
+
+[labels]
+zh = "Slack"
+
+[[targets]]
+kind = "cache"
+label = "Cache"
+paths = [
+    "~/.config/Slack/Cache",
+    "~/.config/Slack/Code Cache",
+    "~/.config/Slack/GPUCache",
+    "~/.config/Slack/Service Worker/CacheStorage",
+    "~/.var/app/com.slack.slack/config/Slack/Cache",
+    "~/.var/app/com.slack.slack/config/Slack/Code Cache",
+    "~/.var/app/com.slack.slack/config/Slack/GPUCache",
+]
+
+[targets.labels]
+zh = "缓存"
+
+[[targets]]
+kind = "logs"
+label = "Logs"
+paths = [
+    "~/.config/Slack/logs",
+    "~/.var/app/com.slack.slack/config/Slack/logs",
+]
+
+[targets.labels]
+zh = "日志"

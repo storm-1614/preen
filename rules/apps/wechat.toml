@@ -1,0 +1,63 @@
+version = 1
+id = "wechat"
+name = "WeChat"
+processes = ["wechat", "weixin", "xwechat", "com.tencent.wechat"]
+
+[labels]
+zh = "微信"
+
+[[targets]]
+kind = "chat_history"
+label = "Chat history databases"
+paths = [
+    "~/xwechat_files/*/db_storage",
+    "~/Documents/xwechat_files/*/db_storage",
+    "~/.var/app/com.tencent.WeChat/data/xwechat_files/*/db_storage",
+    "~/.var/app/com.tencent.WeChat/config/xwechat_files/*/db_storage",
+]
+
+[targets.labels]
+zh = "聊天记录数据库"
+
+[[targets]]
+kind = "chat_media"
+label = "Chat images, video, voice and files"
+paths = [
+    "~/xwechat_files/*/msg",
+    "~/Documents/xwechat_files/*/msg",
+    "~/.var/app/com.tencent.WeChat/data/xwechat_files/*/msg",
+    "~/.var/app/com.tencent.WeChat/config/xwechat_files/*/msg",
+]
+
+[targets.labels]
+zh = "聊天图片、视频、语音和文件"
+
+[[targets]]
+kind = "cache"
+label = "Cache"
+paths = [
+    "~/xwechat_files/WMPF",
+    "~/xwechat_files/*/temp",
+    "~/Documents/xwechat_files/WMPF",
+    "~/Documents/xwechat_files/*/temp",
+    "~/.var/app/com.tencent.WeChat/data/xwechat_files/WMPF",
+    "~/.var/app/com.tencent.WeChat/data/xwechat_files/*/temp",
+    "~/.xwechat/radium/cache",
+    "~/.xwechat/radium/xeditor/cache",
+    "~/.xwechat/radium/xfile/cache",
+]
+
+[targets.labels]
+zh = "缓存"
+
+[[targets]]
+kind = "logs"
+label = "Logs"
+paths = [
+    "~/xwechat_files/*/log",
+    "~/Documents/xwechat_files/*/log",
+    "~/.var/app/com.tencent.WeChat/data/xwechat_files/*/log",
+]
+
+[targets.labels]
+zh = "日志"

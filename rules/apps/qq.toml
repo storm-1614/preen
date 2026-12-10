@@ -1,0 +1,73 @@
+version = 1
+id = "qq"
+name = "QQ"
+processes = ["qq", "linuxqq", "qqnt", "com.qq.qq"]
+
+[labels]
+zh = "QQ"
+
+[[targets]]
+kind = "chat_history"
+label = "Chat history databases"
+paths = [
+    "~/.config/QQ/nt_qq_*/nt_db",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_db",
+]
+
+[targets.labels]
+zh = "聊天记录数据库"
+
+[[targets]]
+kind = "chat_media"
+label = "Chat images, video, voice and files"
+paths = [
+    "~/.config/QQ/nt_qq_*/nt_data/Pic",
+    "~/.config/QQ/nt_qq_*/nt_data/Video",
+    "~/.config/QQ/nt_qq_*/nt_data/Ptt",
+    "~/.config/QQ/nt_qq_*/nt_data/Emoji",
+    "~/.config/QQ/nt_qq_*/nt_data/File",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_data/Pic",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_data/Video",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_data/Ptt",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_data/Emoji",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_data/File",
+]
+
+[targets.labels]
+zh = "聊天图片、视频、语音和文件"
+
+[[targets]]
+kind = "cache"
+label = "Cache"
+paths = [
+    "~/.config/QQ/Cache",
+    "~/.config/QQ/Code Cache",
+    "~/.config/QQ/GPUCache",
+    "~/.config/QQ/DawnGraphiteCache",
+    "~/.config/QQ/DawnWebGPUCache",
+    "~/.config/QQ/Shared Dictionary",
+    "~/.config/QQ/nt_qq_*/nt_temp",
+    "~/.var/app/com.qq.QQ/config/QQ/Cache",
+    "~/.var/app/com.qq.QQ/config/QQ/Code Cache",
+    "~/.var/app/com.qq.QQ/config/QQ/GPUCache",
+    "~/.var/app/com.qq.QQ/config/QQ/nt_qq_*/nt_temp",
+]
+
+[targets.labels]
+zh = "缓存"
+
+[[targets]]
+kind = "logs"
+label = "Logs and crash reports"
+paths = [
+    "~/.config/QQ/log",
+    "~/.config/QQ/crash_files",
+    "~/.config/QQ/Crashpad",
+    "~/.config/QQ/nt_qq_*/nt_data/log",
+    "~/.config/QQ/nt_qq_*/nt_data/log-cache",
+    "~/.var/app/com.qq.QQ/config/QQ/log",
+    "~/.var/app/com.qq.QQ/config/QQ/Crashpad",
+]
+
+[targets.labels]
+zh = "日志和崩溃报告"

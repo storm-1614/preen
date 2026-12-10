@@ -73,6 +73,11 @@ using ThumbnailPlan = FileCleanupPlan;
 // overloads keep the original XDG_CACHE_HOME behaviour.
 [[nodiscard]] bool user_cache_path_supported(const std::filesystem::path& relative,
                                              const CleanupRules& rules, CacheBase base);
+// Build a plan that removes one existing directory tree. The directory must be
+// absolute and owned by the current user; the plan stores a tree snapshot so
+// execution can reject a directory that changed after the preview.
+[[nodiscard]] FileCleanupPlan preview_directory_cleanup(const std::filesystem::path& directory,
+                                                        const std::string& label);
 [[nodiscard]] FileCleanupPlan preview_user_cache(const std::filesystem::path& cache_home);
 [[nodiscard]] FileCleanupPlan preview_user_cache(const std::filesystem::path& cache_home,
                                                   const CleanupRules& rules);

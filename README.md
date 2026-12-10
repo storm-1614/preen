@@ -8,9 +8,10 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Features
 
-- **Storage overview.** Browse application caches in `~/.cache`, `~/.local/share`, `~/.config`, and `~/.var/app`, Pacman package caches, system caches under `/var/cache`, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only; system cache cleanup is limited to a privileged whitelist.
+- **Storage overview.** Browse application caches in `~/.cache`, `~/.local/share`, `~/.config`, and `~/.var/app`, specific-software data, Pacman package caches, system caches under `/var/cache`, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only; system cache cleanup is limited to a privileged whitelist.
 - **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash. A SQLite index makes reopening the finder and changing the threshold or filter instant; the index is loaded into memory on first use and kept until preen exits, while SQLite remains the durable store. Press `r` to refresh it.
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`). Cache rules are not limited to `~/.cache`: Chromium-family and Electron apps often keep regenerable caches under `~/.config`, and Flatpak apps under `~/.var/app`. Data and config roots are measured by rule-matched cache candidates only, never as whole directories.
+- **Specific software cleanup.** Open **Specific software** to clean local data for chat applications such as QQ and WeChat. Chat history databases, chat images/video/voice/files, caches, and logs are listed separately with their measured sizes, selected with `Space`, reviewed with `d`, and deleted after `y`. The application must be closed; preen refuses to delete data while its process is running. Chat history and media cannot be recovered after deletion.
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **Installed software and disuse candidates.** Open **Installed software** from the storage overview to inspect explicitly installed packages, their installed size, and the latest access time found on their usage-relevant files. Packages unused for at least the selected period (90, 180, 365, or 730 days) can be reviewed and removed one by one. Every removal runs `sudo` and the fixed command `pacman -R`; dependencies are not removed, and Pacman preserves modified configuration files as `.pacsave`.
 - **System log cleanup.** Keep the last few days of the systemd journal and vacuum older archived entries through `journalctl`'s native retention policy. A second mode applies rule-matched, line-oriented logs under `/var/log` (Pacman, syslog, authentication, dpkg, fail2ban, Nginx/Apache, CUPS) and removes only the lines older than the chosen retention in place. [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
@@ -40,13 +41,19 @@ cmake --build build
 sudo cmake --install build
 ```
 
-Open a specific directory in the TUI, print a read-only allocation report in bytes, or switch to Simplified Chinese:
+Open a specific directory in the TUI, print a read-only allocation report in bytes, print the version, or switch to Simplified Chinese:
 
 ```sh
 ./build/preen "$HOME/.cache"
 ./build/preen-scan "$HOME/.cache"
+./build/preen -v
 PREEN_LANG=zh-CN ./build/preen
 ```
+
+`-v` and `--version` print `preen <version>` to stdout and exit without opening
+the interface, reading the user configuration, or loading a translation. The
+version is defined once in `CMakeLists.txt`; local builds also record the short
+Git revision for the About page.
 
 ## Using the TUI
 
@@ -105,6 +112,7 @@ inside a text prompt use `F1`.
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
 | `?` / `F1` | Open the localized key help |
+| `A` | Open the About page: version, build details, project link, and a star prompt |
 | `F2` | Cycle the dark, light, and mono themes |
 | `T` / `F3` | Open the theme picker; `s` saves the choice |
 
@@ -115,13 +123,31 @@ The original ncurses key bindings remain available with `--ui=ncurses` or
 | --- | --- |
 | `Enter` | Open a category, directory, file details, or a package's candidate list |
 | `Space` | Select a marked item or toggle a cleanup candidate |
+| `a` | Open the About page from the storage overview |
 | `c` | Open cleanup preview in the application cache, Pacman cache, or system logs view |
 | `[` / `]` | Lower or raise the retention count in Pacman or log cleanup, the large-file threshold, or the unused-package period |
 | `d` | Review the selected cleanup |
 | `y` | Apply the cleanup from the confirmation screen |
 | `h` / `q` | Go back or quit, as shown in the footer |
 
-Selecting a folder selects only files matched by a cleanup rule. For application caches, preen checks file identity again before deletion and reports removed, skipped, and failed items. Pacman candidates are checked again before execution; a changed preview requires another confirmation.
+The About page is available from any FTXUI screen with `A` and from the ncurses
+storage overview with `a`. It shows the version and Git revision, the MIT
+license, the active configuration and rules paths, and the project address. The
+yellow star banner links
+[github.com/storm-1614/preen](https://github.com/storm-1614/preen) — if preen
+saves you some disk space, a star helps other people find it.
+
+Selecting a folder selects only files matched by a cleanup rule. For application caches, preen checks file identity again before deletion and reports removed, skipped, and failed items. `/var/cache` is shown for measurement only because it is system-owned; Pacman's package cache is cleaned through `paccache`, and other system caches should be handled by their package manager or an administrator. Pacman candidates are checked again before execution; a changed preview requires another confirmation.
+
+### Specific software
+
+Select **Specific software** in the storage overview to list local data for supported chat applications. The built-in rules cover QQ and WeChat, including native Linux and common Flatpak locations. Each application is split into chat history databases, chat media (images, video, voice, and received files), cache, and logs, so a small cache cleanup does not require deleting messages. Rows show the measured size and location; `Space` selects, `a` selects all, `d` opens the confirmation page, and `y` deletes. `r` rescans.
+
+Press `l` or `Enter` on a row to open its **files by time** view. Files are ordered newest first and labelled with four age buckets: within 7 days, 7–30 days, 1–6 months, and older than 6 months. `[` / `]` filters by bucket, `s` cycles the sort order, and `/` filters by path. Text files show their first lines and PNG/JPEG files show a thumbnail in the details pane. Selected files are moved to the FreeDesktop Trash, not permanently deleted; empty the Trash to reclaim the space. Database, WAL, and session files are protected and cannot be selected individually because a partial delete can corrupt the application.
+
+QQ and WeChat message databases are encrypted. preen lists their files with modification times and age buckets but cannot read message text or delete individual messages. Use the chat-history row's directory-level cleanup to remove the whole local message store, or export chat records from the application and place the plaintext export in an app data directory to preview it. Application configuration, login state, and session partitions are not included in the built-in rules.
+
+preen checks the application's process before confirming and again before deleting; if QQ or WeChat is running, nothing is removed. Chat history and chat media are permanently deleted at the row level and cannot be recovered. New applications or changed data paths can be added in `rules/apps/*.toml`; see the [application data rule format](rules/README.md#特定软件数据).
 
 ### Large files
 

@@ -322,6 +322,10 @@ int run_ncurses(const std::optional<std::filesystem::path>& directory) {
             preen::terminal::show_large_files(home);
             continue;
         }
+        if (choice->kind == preen::terminal::OverviewChoice::Kind::app_data) {
+            preen::terminal::show_app_cleanup();
+            continue;
+        }
         if (choice->kind == preen::terminal::OverviewChoice::Kind::installed_software) {
             (void)preen::terminal::show_installed_software();
             continue;

@@ -1,0 +1,35 @@
+version = 1
+id = "discord"
+name = "Discord"
+processes = ["discord", "discordcanary", "discordptb", "com.discordapp.discord"]
+
+[labels]
+zh = "Discord"
+
+[[targets]]
+kind = "cache"
+label = "Cache"
+paths = [
+    "~/.config/discord/Cache",
+    "~/.config/discord/Code Cache",
+    "~/.config/discord/GPUCache",
+    "~/.config/discord/DawnGraphiteCache",
+    "~/.config/discord/DawnWebGPUCache",
+    "~/.var/app/com.discordapp.Discord/config/discord/Cache",
+    "~/.var/app/com.discordapp.Discord/config/discord/Code Cache",
+    "~/.var/app/com.discordapp.Discord/config/discord/GPUCache",
+]
+
+[targets.labels]
+zh = "缓存"
+
+[[targets]]
+kind = "logs"
+label = "Logs"
+paths = [
+    "~/.config/discord/logs",
+    "~/.var/app/com.discordapp.Discord/config/discord/logs",
+]
+
+[targets.labels]
+zh = "日志"

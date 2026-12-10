@@ -103,6 +103,7 @@ zh = "Pacman 日志"
 | 桌面与图形 | Fontconfig、GStreamer 注册表、Mesa 着色器缓存、Blender 着色器与资产索引、Kdenlive 代理与缩略图、GIMP、VLC 封面、mpv 编译着色器。 |
 | 应用与运行时 | Flatpak 仓库摘要与各应用 `cache`、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存、Telegram 音频缓存、DaVinci Resolve 缓存、WPS Office 缓存、Clash Verge/CC Switch 网页缓存。 |
 | AUR 助手 | Yay 和 Paru 的构建目录；保留 `PKGBUILD`，删除源码、工作树和安装包。 |
+| 特定软件 | QQ 和微信的聊天记录数据库、聊天媒体、缓存与日志；Telegram Desktop、Discord、Slack 的缓存与日志。 |
 | 日志文件 | `/var/log` 下的 Pacman、syslog/messages、认证、dpkg、fail2ban、Nginx/Apache 访问/错误和 CUPS 日志；按 `[` / `]` 选择的保留天数原地截断旧行。 |
 
 使用注意：
@@ -114,6 +115,49 @@ zh = "Pacman 日志"
 - Hugging Face 规则只清理 `hub`，不会删除 `~/.cache/huggingface/token` 中的登录凭据。
 
 参考：[XDG Base Directory](https://specifications.freedesktop.org/basedir-spec/latest/)、[pip caching](https://pip.pypa.io/en/stable/topics/caching/)、[uv caching](https://docs.astral.sh/uv/concepts/cache/)、[Chromium user data directory](https://chromium.googlesource.com/chromium/src/+/main/docs/user_data_dir.md)。
+
+## 特定软件数据
+
+`rules/apps/*.toml` 声明聊天软件等应用的数据位置；使用 `PREEN_RULES_DIR` 时，应用规则放在该目录的 `apps/` 子目录下。终端版在 **Storage overview → Specific software** 中按应用和类别列出可清理目录，勾选并确认后永久删除。与缓存规则不同，聊天记录和聊天媒体删除后无法恢复，因此每一项都单独列出大小并要求确认。
+
+```toml
+version = 1
+id = "qq"
+name = "QQ"
+processes = ["qq", "linuxqq", "com.qq.qq"]
+
+[labels]
+zh = "QQ"
+
+[[targets]]
+kind = "chat_history"
+label = "Chat history databases"
+paths = ["~/.config/QQ/nt_qq_*/nt_db"]
+
+[targets.labels]
+zh = "聊天记录数据库"
+
+[[targets]]
+kind = "chat_media"
+paths = ["~/.config/QQ/nt_qq_*/nt_data/Pic"]
+```
+
+- `id` 在应用规则目录内唯一，`name` 是应用显示名。可在 `[labels]` 中提供其他语言。
+- `processes` 可选，列出应用进程名。应用正在运行时，界面会阻止清理，执行前还会再次检查。
+- `targets` 中每项声明一个类别。`kind` 可为 `chat_history`、`chat_media`、`cache`、`logs` 或 `other`，决定默认类别名和颜色。`label` 与 `[targets.labels]` 可覆盖单项名称。
+- `paths` 必须是以 `~/` 开头的家目录相对路径，不能包含 `.` 或 `..`。每个路径分量支持 `*`、`?` 和 `[]` 通配符，例如 `nt_qq_*`。绝对路径、越界路径和符号链接终点会被拒绝。
+- 发现时会规范化路径，跳过家目录本身、`Documents`、`.config`、`.local`、`.cache` 等受保护根目录，以及互相嵌套的重复路径。只接受当前用户拥有、可安全遍历的目录。
+- 每个目录在预览时记录目录树快照；执行前重新测量，目录身份或内容变化时跳过并报告。删除不跟随符号链接，也不跨设备。
+- 内置规则覆盖 QQ 和微信的原生 Linux 数据，包括常见 Flatpak 路径；QQ 的 `nt_db`、聊天图片/视频/语音/文件、缓存和日志分别列出。
+- 在特定软件页按 `l` 或 Enter 打开按时间查看文件：文件按修改时间从新到旧排列，并标记为 7 天内、7–30 天、1–6 个月、半年前四档。`[` / `]` 切换时间段，`s` 切换排序，`/` 按路径筛选；文本和 PNG/JPEG 可在详情栏预览。勾选的文件移入回收站，数据库、WAL 和会话文件不能单独勾选。
+- QQ 和微信的消息数据库已加密，只能读取文件修改时间，不能读取消息正文。要清理聊天记录，请在应用清理页选择聊天记录行整体删除，或在软件内导出聊天记录后把明文文件放入应用数据目录再预览。
+
+使用注意：
+
+- 清理前关闭 QQ、微信等应用。应用运行时数据库可能仍在写入，清理会被拒绝。
+- 删除聊天记录数据库会丢失本机聊天历史；删除聊天媒体会丢失本机图片、视频、语音和接收文件。服务器上的消息不受影响，但本机无法恢复已删除内容。
+- 清理登录配置（例如 `auth`、`global`、`Partitions`）不在内置规则内，避免退出登录或破坏会话。
+- 应用更新后目录名可能变化。若发现新的数据位置，在对应应用的 TOML 中增加 `paths`，重启后生效。
 
 ## Pacman
 

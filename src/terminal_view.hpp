@@ -1,5 +1,6 @@
 #pragma once
 
+#include "preen/app_cleanup.hpp"
 #include "preen/disk_sources.hpp"
 #include "preen/i18n.hpp"
 #include "preen/installed_packages.hpp"
@@ -63,16 +64,21 @@ inline void draw_line(int row, int width, std::string_view text, bool selected =
 [[nodiscard]] std::string_view source_label(const DiskSource& source);
 
 struct OverviewChoice {
-    enum class Kind { source, large_files, installed_software, quit };
+    enum class Kind { source, large_files, installed_software, app_data, quit };
     Kind kind = Kind::quit;
     std::size_t source = 0;
 };
 
 [[nodiscard]] std::optional<OverviewChoice> show_disk_overview(std::span<const DiskSource> sources);
+void show_about();
 void show_file_details(const std::filesystem::path& path, const std::filesystem::file_status& status,
                        std::uint64_t allocated);
 
 void show_large_files(const std::filesystem::path& root);
+
+void show_app_cleanup();
+
+[[nodiscard]] bool show_app_files(const AppDataTarget& target);
 
 [[nodiscard]] bool show_user_cache_cleanup(const std::filesystem::path& cache_home,
                                            const std::filesystem::path& focus, bool select_focus,

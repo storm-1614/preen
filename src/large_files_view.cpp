@@ -83,7 +83,10 @@ std::optional<std::string> prompt(const std::string& label, int row, int width) 
     if (result == ERR) {
         return std::nullopt;
     }
-    return std::string(input.data());
+    std::string value(input.data());
+    std::erase(value, '\r');
+    std::erase(value, '\n');
+    return value;
 }
 
 }  // namespace
