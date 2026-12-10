@@ -33,13 +33,20 @@ Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` han
 From the repository root:
 
 ```sh
-cmake -S . -B build -G Ninja
+cmake -S . -B build -G Ninja \
+  -DCMAKE_INSTALL_PREFIX=/usr/local \
+  -DPREEN_DATA_DIR=/usr/local/share/preen
 cmake --build build
 ./build/preen
 
-# Optional: install the privileged system-cache helper as root-owned.
+# Optional: install the binaries, privileged helpers, rules, and translations.
 sudo cmake --install build
 ```
+
+The build tree keeps reading the checked-out `rules/` and `i18n/` directories;
+an installed binary falls back to `PREEN_DATA_DIR`. Packagers should use
+`-DCMAKE_INSTALL_PREFIX=/usr -DPREEN_DATA_DIR=/usr/share/preen`, as the
+`packaging/arch/PKGBUILD` does.
 
 Open a specific directory in the TUI, print a read-only allocation report in bytes, print the version, or switch to Simplified Chinese:
 

@@ -57,9 +57,16 @@ add_library(preen_core
 target_include_directories(preen_core PUBLIC include)
 target_compile_features(preen_core PUBLIC cxx_std_20)
 target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus SQLite::SQLite3)
+# Runtime data is loaded from rules/ and i18n/. A build tree keeps using the
+# checked-out copies so the TUI can be run without installing; packaged builds
+# set PREEN_DATA_DIR to the final location (normally /usr/share/preen).
+set(PREEN_DATA_DIR "${CMAKE_INSTALL_FULL_DATADIR}/preen" CACHE PATH
+    "Installed runtime data directory containing rules/ and i18n/")
 target_compile_definitions(preen_core PRIVATE
-    PREEN_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
-    PREEN_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
+    PREEN_RULES_DIR="${PREEN_DATA_DIR}/rules"
+    PREEN_I18N_DIR="${PREEN_DATA_DIR}/i18n"
+    PREEN_SOURCE_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
+    PREEN_SOURCE_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
 target_compile_definitions(preen_core PUBLIC
     PREEN_VERSION="${PROJECT_VERSION}"
     PREEN_GIT_REVISION="${PREEN_GIT_REVISION}")
@@ -126,7 +133,12 @@ if(PREEN_FTXUI)
     target_compile_definitions(preen PRIVATE PREEN_HAVE_FTXUI=1)
 endif()
 
-install(TARGETS preen-system-cache-helper RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/preen)
+install(TARGETS preen preen-scan RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS preen-system-cache-helper preen-log-helper
+        RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/preen)
+install(DIRECTORY rules/ DESTINATION ${CMAKE_INSTALL_DATADIR}/preen/rules)
+install(DIRECTORY i18n/ DESTINATION ${CMAKE_INSTALL_DATADIR}/preen/i18n)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/preen)
 
 include(CTest)
 if(BUILD_TESTING)

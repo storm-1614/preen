@@ -378,6 +378,14 @@ fs::path default_rules_directory() {
             return path;
         }
     }
+#ifdef PREEN_SOURCE_RULES_DIR
+    // A build-tree binary prefers the checked-out rules; an installed binary
+    // normally finds no source tree and falls back to the packaged data.
+    std::error_code source_error;
+    if (fs::is_directory(PREEN_SOURCE_RULES_DIR, source_error)) {
+        return PREEN_SOURCE_RULES_DIR;
+    }
+#endif
     return PREEN_RULES_DIR;
 }
 

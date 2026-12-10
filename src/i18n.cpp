@@ -62,9 +62,25 @@ void load_messages(Catalog& catalog, const fs::path& file, const std::string& lo
     catalog.language = locale;
 }
 
+fs::path i18n_directory() {
+    if (const auto* override_dir = std::getenv("PREEN_I18N_DIR");
+        override_dir != nullptr && *override_dir != '\0') {
+        return override_dir;
+    }
+#ifdef PREEN_SOURCE_I18N_DIR
+    // Prefer the checkout for build-tree runs, but keep installed binaries
+    // working when the source tree is no longer present.
+    std::error_code source_error;
+    if (fs::is_directory(PREEN_SOURCE_I18N_DIR, source_error)) {
+        return PREEN_SOURCE_I18N_DIR;
+    }
+#endif
+    return PREEN_I18N_DIR;
+}
+
 const Catalog& messages() {
     static const auto active = [] {
-        const fs::path directory(PREEN_I18N_DIR);
+        const fs::path directory = i18n_directory();
         Catalog catalog;
         load_messages(catalog, directory / "en.toml", "en");
 
