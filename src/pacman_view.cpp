@@ -1,3 +1,4 @@
+#include "preen/package_manager.hpp"
 #include "terminal_view.hpp"
 #include "pacman_groups.hpp"
 #include "terminal_handoff.hpp"
@@ -21,8 +22,9 @@ enum class Page { packages, archives, confirmation, report };
 }  // namespace
 
 bool show_pacman_cleanup(const PacmanRunner& runner) {
+    const auto& manager = package_manager(PackageBackend::pacman);
     unsigned keep = configured_pacman_keep();
-    auto catalog = preview_pacman(PacmanPolicy{keep, {}}, runner);
+    auto catalog = manager.preview_cache(PackageCachePolicy{keep, {}}, runner);
     auto groups = package_groups(catalog);
     std::set<std::string> selected;
     PacmanPlan confirmed;
@@ -56,7 +58,7 @@ bool show_pacman_cleanup(const PacmanRunner& runner) {
     };
 
     const auto refresh_catalog = [&] {
-        catalog = preview_pacman(PacmanPolicy{keep, {}}, runner);
+        catalog = manager.preview_cache(PackageCachePolicy{keep, {}}, runner);
         groups = package_groups(catalog);
         std::erase_if(selected, [&](const auto& name) {
             return std::ranges::none_of(groups, [&](const auto& group) { return group.name == name; });
@@ -158,7 +160,7 @@ bool show_pacman_cleanup(const PacmanRunner& runner) {
             ++current;
         } else if (page == Page::confirmation && key == 'y' && height >= 7 &&
                    !confirmed.candidates.empty()) {
-            auto result = clean_pacman(confirmed, terminal_runner);
+            auto result = manager.clean_cache(confirmed, terminal_runner);
             if (result.state == PacmanCleanupState::changed) {
                 confirmed = std::move(result.refreshed);
                 current = 0;
@@ -198,7 +200,7 @@ bool show_pacman_cleanup(const PacmanRunner& runner) {
                     continue;
                 }
                 PacmanPolicy policy{keep, {selected.begin(), selected.end()}};
-                auto preview = preview_pacman(std::move(policy), runner);
+                auto preview = manager.preview_cache(std::move(policy), runner);
                 if (!preview.error.empty()) {
                     notice = std::move(preview.error);
                 } else {

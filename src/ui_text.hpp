@@ -71,6 +71,9 @@ inline std::string_view source_label(DiskCategory category) {
 }
 
 inline std::string_view source_label(const DiskSource& source) {
+    if (source.category == DiskCategory::package_cache && source.package_backend == PackageBackend::apt) {
+        return tr("apt.cache_title");
+    }
     return source.label.empty() ? source_label(source.category) : std::string_view(source.label);
 }
 

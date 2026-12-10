@@ -208,7 +208,7 @@ PacmanCleanupReport clean_pacman(const PacmanPlan& confirmed, const PacmanRunner
         return {PacmanCleanupState::nothing_to_do, {}, 0, {}};
     }
 
-    auto current = preview_pacman(confirmed.policy, run);
+    auto current = preview_pacman({confirmed.policy.keep, confirmed.policy.packages}, run);
     if (!current.error.empty()) {
         return {PacmanCleanupState::failed, {}, 0, std::move(current.error)};
     }

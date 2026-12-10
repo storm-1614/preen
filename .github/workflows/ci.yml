@@ -1,7 +1,5 @@
 name: CI
 
-# preen targets Arch Linux, so build and test in an Arch container instead of
-# approximating the dependency set on the Ubuntu runner image.
 on:
   push:
     branches:
@@ -48,6 +46,42 @@ jobs:
           # log cleanup test exercise the privileged path.
           chown -R -h nobody:nobody build
           setpriv --reuid=nobody --regid=nobody --clear-groups \
+            env HOME=/tmp TMPDIR=/tmp \
+            ctest --test-dir "$GITHUB_WORKSPACE/build" \
+              --output-on-failure --timeout 180 --no-tests=error
+
+  apt-build-and-test:
+    name: Build and test (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:24.04"]
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake git ninja-build pkg-config \
+            libncurses-dev libsqlite3-dev libtomlplusplus-dev python3 tzdata util-linux
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+      - name: Run tests as an unprivileged user
+        run: |
+          chown -R -h nobody:nogroup build
+          setpriv --reuid=nobody --regid=nogroup --clear-groups \
             env HOME=/tmp TMPDIR=/tmp \
             ctest --test-dir "$GITHUB_WORKSPACE/build" \
               --output-on-failure --timeout 180 --no-tests=error

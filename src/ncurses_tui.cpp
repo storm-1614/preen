@@ -1,3 +1,4 @@
+#include "preen/package_manager.hpp"
 #include "preen/scan.hpp"
 #include "preen/disk_sources.hpp"
 #include "preen/cache_cleanup.hpp"
@@ -206,9 +207,13 @@ private:
                 preen::terminal::show_trash(*root);
             }
             start_scan(root_);
-        } else if (source.category == DiskCategory::package_cache && !select_entry &&
-                   preen::terminal::show_pacman_cleanup()) {
-            start_scan(root_);
+        } else if (source.category == DiskCategory::package_cache && !select_entry) {
+            const bool executed = source.package_backend == preen::PackageBackend::apt
+                ? preen::terminal::show_apt_cache_cleanup()
+                : preen::terminal::show_pacman_cleanup();
+            if (executed) {
+                start_scan(root_);
+            }
         } else if (source.category == DiskCategory::system_logs && !select_entry &&
                    preen::terminal::show_system_log_cleanup(
                        source.root / "journal", preen::run_journal_command,
@@ -273,7 +278,8 @@ private:
             } else if (sources_[source_].category == DiskCategory::trash) {
                 hint = tr("trash.open_hint");
             } else if (sources_[source_].category == DiskCategory::package_cache) {
-                hint = tr("scan.pacman_hint");
+                hint = tr(sources_[source_].package_backend == preen::PackageBackend::apt
+                              ? "apt.cache_hint" : "scan.pacman_hint");
             } else if (sources_[source_].category == DiskCategory::system_cache) {
                 hint = tr("scan.system_cache_hint");
             } else if (sources_[source_].category == DiskCategory::system_logs) {
@@ -327,7 +333,9 @@ int run_ncurses(const std::optional<std::filesystem::path>& directory) {
             continue;
         }
         if (choice->kind == preen::terminal::OverviewChoice::Kind::installed_software) {
-            (void)preen::terminal::show_installed_software();
+            const auto backend = preen::system_package_backend();
+            (void)preen::terminal::show_installed_software(
+                preen::package_manager(backend).runner(), {}, "/proc/self/mountinfo", 0, backend);
             continue;
         }
         const auto selected = choice->source;

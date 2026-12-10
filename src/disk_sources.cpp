@@ -1,3 +1,4 @@
+#include "preen/package_manager.hpp"
 #include "preen/disk_sources.hpp"
 #include "preen/cache_cleanup.hpp"
 #include "preen/system_cache.hpp"
@@ -181,7 +182,8 @@ std::vector<CacheLocation> discover_cache_locations() {
     return locations;
 }
 
-std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run) {
+std::vector<DiskSource> discover_disk_sources(const PackageCommandRunner& run,
+                                             std::optional<PackageBackend> backend) {
     std::vector<DiskSource> sources;
     const auto& rules = default_cleanup_rules();
     const auto has_rules = [&](CacheBase base) {
@@ -200,8 +202,12 @@ std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run) {
         sources.push_back({DiskCategory::application_cache, location.path, {}, location.base,
                            std::string(cache_location_label(location.base)), mixed_root});
     }
-    for (const auto& path : pacman_directories(run).paths) {
-        sources.push_back({DiskCategory::package_cache, path});
+    const auto package_backend = backend ? *backend : system_package_backend();
+    const auto& manager = package_manager(package_backend);
+    for (const auto& path : manager.cache_directories(run ? run : manager.runner()).paths) {
+        DiskSource source{DiskCategory::package_cache, path};
+        source.package_backend = package_backend;
+        sources.push_back(std::move(source));
     }
     std::vector<fs::path> system_roots;
     for (const auto& entry : system_cache_whitelist()) {

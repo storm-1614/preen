@@ -1,11 +1,12 @@
 #pragma once
 
 #include "preen/cleanup_rules.hpp"
-#include "preen/pacman_cleanup.hpp"
+#include "preen/package_cache.hpp"
 #include "preen/scan.hpp"
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stop_token>
 #include <utility>
 #include <vector>
@@ -37,6 +38,7 @@ struct DiskSource {
     // overview does not report documents, profiles, and package stores as
     // cache usage.
     bool cache_usage_only = false;
+    PackageBackend package_backend = PackageBackend::pacman;
 };
 
 // One user-writable cache location. The same XDG layout is not assumed for
@@ -62,7 +64,8 @@ struct TrashRoot {
     bool home = false;
 };
 
-[[nodiscard]] std::vector<DiskSource> discover_disk_sources(const PacmanRunner& run = run_pacman_command);
+[[nodiscard]] std::vector<DiskSource> discover_disk_sources(
+    const PackageCommandRunner& run = {}, std::optional<PackageBackend> backend = {});
 
 struct DiskSourceUsage {
     std::uint64_t bytes = 0;

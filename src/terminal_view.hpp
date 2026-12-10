@@ -84,6 +84,8 @@ void show_app_cleanup();
                                            const std::filesystem::path& focus, bool select_focus,
                                            CacheBase base = CacheBase::cache);
 
+[[nodiscard]] bool show_apt_cache_cleanup();
+
 [[nodiscard]] bool show_pacman_cleanup(const PacmanRunner& runner = run_pacman_command);
 
 [[nodiscard]] bool show_system_cache_cleanup(
@@ -93,7 +95,7 @@ void show_app_cleanup();
     const PacmanRunner& runner = run_pacman_command,
     const std::filesystem::path& database = "/var/lib/pacman/local",
     const std::filesystem::path& mountinfo = "/proc/self/mountinfo",
-    std::int64_t now = 0);
+    std::int64_t now = 0, PackageBackend backend = PackageBackend::pacman);
 
 [[nodiscard]] bool show_journal_cleanup(const std::filesystem::path& journal_root,
                                         const JournalRunner& runner = run_journal_command);

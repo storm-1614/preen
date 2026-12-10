@@ -16,7 +16,7 @@ namespace preen {
 inline constexpr unsigned kDefaultUnusedDays = 180;
 inline constexpr unsigned kMaximumUnusedDays = 3650;
 
-// One entry from Pacman's local package database. `last_used_at` is the most
+// One entry from the local package database. `last_used_at` is the most
 // recent access time seen on a regular file owned by an explicitly installed
 // package. It is usage evidence, not an audit trail: backup and indexing tools
 // that read files can also update access times.
@@ -30,6 +30,7 @@ struct InstalledPackage {
     bool explicitly_installed = false;
     bool running = false;
     std::vector<std::string> required_by;
+    bool protected_package = false;
 
     bool operator==(const InstalledPackage&) const = default;
 };
@@ -42,6 +43,7 @@ struct InstalledSoftwareScan {
     std::vector<std::string> issues;
     bool access_time_tracking = false;
     std::int64_t scanned_at = 0;
+    PackageBackend backend = PackageBackend::pacman;
 };
 
 enum class PackageDisuseState {
@@ -85,6 +87,7 @@ struct PackageDisuse {
 struct PackageRemovalPlan {
     unsigned unused_days = kDefaultUnusedDays;
     std::int64_t scanned_at = 0;
+    PackageBackend backend = PackageBackend::pacman;
     std::vector<InstalledPackage> packages;
     std::uint64_t estimated_bytes = 0;
     std::string error;
@@ -113,10 +116,11 @@ struct PackageRemovalReport {
 // command `sudo -- /usr/bin/pacman -R --noconfirm -- <names>`; it never uses
 // recursive dependency removal and leaves Pacman's backup handling in place.
 [[nodiscard]] PackageRemovalReport remove_packages(
-    const PackageRemovalPlan& confirmed, const PacmanRunner& run = run_pacman_command,
+    const PackageRemovalPlan& confirmed, const PackageCommandRunner& run = {},
     const std::filesystem::path& database = "/var/lib/pacman/local",
     const std::filesystem::path& mountinfo = "/proc/self/mountinfo",
-    std::int64_t now = 0, const std::filesystem::path& proc = "/proc");
+    std::int64_t now = 0, const std::filesystem::path& proc = "/proc",
+    const std::filesystem::path& apt_info = "/var/lib/dpkg/info");
 
 // Fixed critical packages that this feature refuses to remove. Keeping the
 // list small avoids pretending to know every desktop setup while still

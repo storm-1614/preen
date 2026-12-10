@@ -3,7 +3,7 @@
 #include <string>
 #include <string_view>
 
-// Version metadata is injected by CMake from project(preen VERSION ...) and
+// Version metadata is injected by CMake from the project version, release suffix, and
 // the Git revision recorded at configure time. The fallbacks keep the header
 // usable by tooling that compiles a translation unit outside CMake.
 #ifndef PREEN_VERSION

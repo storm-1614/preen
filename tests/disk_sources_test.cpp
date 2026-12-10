@@ -53,7 +53,7 @@ int main() {
     setenv("PREEN_MOUNTS_FILE", "/nonexistent/preen-mounts", 1);
     const auto sources = discover_disk_sources([](auto, bool interactive) {
         return CommandOutput{interactive ? 1 : 0, "/var/cache/pacman/pkg/\n/data/pkg\n"};
-    });
+    }, PackageBackend::pacman);
 
     const auto includes = [&](DiskCategory category, const std::filesystem::path& path) {
         return std::ranges::any_of(sources, [&](const DiskSource& source) {
@@ -137,7 +137,7 @@ int main() {
 
     const auto aggregated = discover_disk_sources([](auto, bool interactive) {
         return CommandOutput{interactive ? 1 : 0, ""};
-    });
+    }, PackageBackend::pacman);
     const auto trash_source = std::ranges::find_if(aggregated, [](const DiskSource& source) {
         return source.category == DiskCategory::trash;
     });

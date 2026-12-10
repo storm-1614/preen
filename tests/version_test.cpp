@@ -1,30 +1,12 @@
 #include "preen/version.hpp"
 
-#include <cctype>
 #include <iostream>
+#include <regex>
 #include <string>
-#include <string_view>
-
-namespace {
-
-bool valid_version(std::string_view value) {
-    bool digit = false;
-    for (const char character : value) {
-        if (std::isdigit(static_cast<unsigned char>(character))) {
-            digit = true;
-            continue;
-        }
-        if (character != '.' && character != '-' && character != '+') {
-            return false;
-        }
-    }
-    return digit;
-}
-
-}  // namespace
 
 int main() {
-    if (!valid_version(preen::version)) {
+    const std::regex version_pattern(R"([0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?)");
+    if (!std::regex_match(preen::version.begin(), preen::version.end(), version_pattern)) {
         std::cerr << "unexpected version: " << preen::version << '\n';
         return 1;
     }

@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(preen VERSION 0.5.0 LANGUAGES CXX)
+project(preen VERSION 0.6.0 LANGUAGES CXX)
+set(PREEN_RELEASE_SUFFIX "-preview")
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,6 +42,8 @@ add_library(preen_core
     src/cache_cleanup.cpp
     src/app_cleanup.cpp
     src/pacman_cleanup.cpp
+    src/apt.cpp
+    src/package_manager.cpp
     src/installed_packages.cpp
     src/journal_cleanup.cpp
     src/log_cleanup.cpp
@@ -72,7 +75,7 @@ if(PREEN_DEV_DATA)
         PREEN_SOURCE_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
 endif()
 target_compile_definitions(preen_core PUBLIC
-    PREEN_VERSION="${PROJECT_VERSION}"
+    PREEN_VERSION="${PROJECT_VERSION}${PREEN_RELEASE_SUFFIX}"
     PREEN_GIT_REVISION="${PREEN_GIT_REVISION}")
 target_compile_options(preen_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -111,7 +114,7 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/large_files_view.cpp src/overview_view.cpp src/trash_view.cpp src/system_cache_view.cpp)
+add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/apt_cache_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/large_files_view.cpp src/overview_view.cpp src/trash_view.cpp src/system_cache_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -195,6 +198,10 @@ if(BUILD_TESTING)
     target_link_libraries(trash_test PRIVATE preen_core)
     add_test(NAME trash_cleanup COMMAND trash_test)
     set_tests_properties(trash_cleanup PROPERTIES ENVIRONMENT "TZ=UTC")
+    add_executable(apt_test tests/apt_test.cpp)
+    target_link_libraries(apt_test PRIVATE preen_core)
+    add_test(NAME apt_backend COMMAND apt_test)
+
     add_executable(pacman_test tests/pacman_test.cpp)
     target_link_libraries(pacman_test PRIVATE preen_core)
     add_test(NAME pacman_cleanup COMMAND pacman_test)

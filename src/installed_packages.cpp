@@ -1,5 +1,6 @@
-#include "preen/installed_packages.hpp"
+#include "preen/apt.hpp"
 #include "preen/i18n.hpp"
+#include "preen/package_manager.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,8 +38,8 @@ std::string first_line(std::string_view text) {
     return std::string(text.substr(0, text.find('\n')));
 }
 
-std::string command_failure(const CommandOutput& result) {
-    auto text = trf("installed.command_exit", result.status);
+std::string command_failure(const CommandOutput& result, bool apt) {
+    auto text = trf(apt ? "apt.dpkg_exit" : "installed.command_exit", result.status);
     const auto detail = first_line(result.output);
     if (!detail.empty()) {
         text += " · " + detail;
@@ -211,8 +212,8 @@ bool usage_evidence_path(std::string_view entry) {
     if (!entry.empty() && entry.front() == '/') {
         entry.remove_prefix(1);
     }
-    constexpr std::array<std::string_view, 4> executable_roots{
-        "usr/bin/", "usr/sbin/", "usr/libexec/", "opt/",
+    constexpr std::array<std::string_view, 6> executable_roots{
+        "usr/bin/", "usr/sbin/", "usr/libexec/", "opt/", "bin/", "sbin/",
     };
     if (std::ranges::any_of(executable_roots,
                             [&](std::string_view root) { return entry.starts_with(root); })) {
@@ -303,6 +304,98 @@ std::set<fs::path> running_executables(const fs::path& proc) {
     return executables;
 }
 
+void inspect_usage(InstalledPackage& package, const std::vector<std::string>& files,
+                   std::int64_t now, const MountTable& mounts,
+                   const std::set<fs::path>& running) {
+    std::vector<std::string> evidence_files;
+    evidence_files.reserve(std::min<std::size_t>(files.size(), 4096));
+    for (const auto& entry : files) {
+        if (usage_evidence_path(entry)) {
+            evidence_files.push_back(entry);
+        }
+    }
+    // Data-only packages are usually small. Reading every file is safe
+    // for them; for large icon, documentation, or header trees, missing
+    // access-time evidence is reported instead of guessing disuse.
+    if (evidence_files.empty() && files.size() <= 256) {
+        evidence_files = files;
+    }
+    const auto usage = package_usage(evidence_files, package.installed_at, now, mounts);
+    package.access_time_evidence = usage.evidence;
+    package.last_used_at = usage.last_used;
+    for (const auto& entry : files) {
+        fs::path file(entry);
+        if (!file.is_absolute()) {
+            file = fs::path("/") / file;
+        }
+        if (running.contains(file.lexically_normal())) {
+            package.running = true;
+            break;
+        }
+    }
+}
+
+bool valid_apt_name(std::string_view name, bool allow_arch) {
+    constexpr std::string_view alnum = "abcdefghijklmnopqrstuvwxyz0123456789";
+    constexpr std::string_view package_chars = "abcdefghijklmnopqrstuvwxyz0123456789+.-";
+    const auto colon = name.find(':');
+    const auto base = name.substr(0, colon);
+    if (base.empty() || alnum.find(base.front()) == alnum.npos ||
+        base.find_first_not_of(package_chars) != base.npos) {
+        return false;
+    }
+    if (colon == name.npos) {
+        return true;
+    }
+    const auto arch = name.substr(colon + 1);
+    constexpr std::string_view arch_chars = "abcdefghijklmnopqrstuvwxyz0123456789-";
+    return allow_arch && !arch.empty() && alnum.find(arch.front()) != alnum.npos &&
+           arch.find_first_not_of(arch_chars) == arch.npos;
+}
+
+bool protected_apt_package(std::string_view name) {
+    return protected_installed_package(name) || name == "apt" || name == "dpkg" ||
+           name == "libc6" || name == "init" || name == "initramfs-tools" ||
+           name.starts_with("linux-") || name.starts_with("grub-") ||
+           name.starts_with("shim-") || name.starts_with("systemd-") ||
+           name.starts_with("initramfs-tools-") || name.ends_with("-keyring");
+}
+
+std::vector<std::string_view> split_tabs(std::string_view line) {
+    std::vector<std::string_view> result;
+    auto tab = line.find('\t');
+    while (tab != line.npos) {
+        result.push_back(line.substr(0, tab));
+        line.remove_prefix(tab + 1);
+        tab = line.find('\t');
+    }
+    result.push_back(line);
+    return result;
+}
+
+// Treat all alternatives and architectures as possible providers. dpkg
+// validates actual dependency relationships before and during removal.
+std::vector<std::string> relation_names(std::string_view field) {
+    std::vector<std::string> result;
+    while (!field.empty()) {
+        const auto leading = field.find_first_not_of(" ");
+        if (leading == field.npos) {
+            break;
+        }
+        field.remove_prefix(leading);
+        const auto name = field.substr(0, field.find_first_of(" :(|,"));
+        if (valid_apt_name(name, false)) {
+            result.emplace_back(name);
+        }
+        const auto separator = field.find_first_of(",|");
+        if (separator == field.npos) {
+            break;
+        }
+        field.remove_prefix(separator + 1);
+    }
+    return result;
+}
+
 std::optional<InstalledPackage> read_package(
     const fs::path& directory, std::int64_t now, const MountTable& mounts,
     const std::set<fs::path>& running,
@@ -354,32 +447,7 @@ std::optional<InstalledPackage> read_package(
                 }
             }
         }
-        std::vector<std::string> evidence_files;
-        evidence_files.reserve(std::min<std::size_t>(files.size(), 4096));
-        for (const auto& entry : files) {
-            if (usage_evidence_path(entry)) {
-                evidence_files.push_back(entry);
-            }
-        }
-        // Data-only packages are usually small. Reading every file is safe
-        // for them; for large icon, documentation, or header trees, missing
-        // access-time evidence is reported instead of guessing disuse.
-        if (evidence_files.empty() && files.size() <= 256) {
-            evidence_files = files;
-        }
-        const auto usage = package_usage(evidence_files, package.installed_at, now, mounts);
-        package.access_time_evidence = usage.evidence;
-        package.last_used_at = usage.last_used;
-        for (const auto& entry : files) {
-            fs::path file(entry);
-            if (!file.is_absolute()) {
-                file = fs::path("/") / file;
-            }
-            if (running.contains(file.lexically_normal())) {
-                package.running = true;
-                break;
-            }
-        }
+        inspect_usage(package, files, now, mounts, running);
     }
     return package;
 }
@@ -525,6 +593,135 @@ InstalledSoftwareScan scan_installed_software(const fs::path& database,
     return scan;
 }
 
+InstalledSoftwareScan scan_apt_software(const fs::path& mountinfo, std::int64_t now,
+                                         const PacmanRunner& run,
+                                         const std::function<void(std::size_t)>& progress,
+                                         std::stop_token stop, const fs::path& proc,
+                                         const fs::path& info) {
+    InstalledSoftwareScan scan;
+    scan.backend = PackageBackend::apt;
+    scan.scanned_at = now > 0 ? now : static_cast<std::int64_t>(std::time(nullptr));
+    const auto mounts = MountTable::read(mountinfo);
+    scan.access_time_tracking = mounts.tracks_access("/usr");
+
+    const std::array<std::string, 2> manual_args{"/usr/bin/apt-mark", "showmanual"};
+    const std::array<std::string, 2> arch_args{"/usr/bin/dpkg", "--print-architecture"};
+    const std::array<std::string, 3> query_args{
+        "/usr/bin/dpkg-query", "-W",
+        "-f=${Package}\\t${Architecture}\\t${db:Status-Abbrev}\\t${Version}\\t"
+        "${Installed-Size}\\t${Essential}\\t${Protected}\\t${Priority}\\t"
+        "${Depends}\\t${Pre-Depends}\\t${Provides}\\t${Multi-Arch}\\n"};
+    const auto manual = run(manual_args, false);
+    const auto architecture = run(arch_args, false);
+    const auto metadata = run(query_args, false);
+    const auto native = first_line(architecture.output);
+    if (manual.status != 0 || architecture.status != 0 || metadata.status != 0 ||
+        !valid_apt_name(native, false)) {
+        scan.error = tr("apt.database_unreadable");
+        return scan;
+    }
+
+    std::set<std::string, std::less<>> explicit_names;
+    std::istringstream manual_lines(manual.output);
+    std::string line;
+    while (std::getline(manual_lines, line)) {
+        if (!valid_apt_name(line, true)) {
+            scan.error = tr("apt.database_unreadable");
+            return scan;
+        }
+        explicit_names.insert(line);
+    }
+
+    const auto running = running_executables(proc);
+    std::map<std::string, std::vector<std::string>, std::less<>> required_by;
+    std::vector<std::vector<std::string>> aliases;
+    std::istringstream records(metadata.output);
+    while (std::getline(records, line)) {
+        if (stop.stop_requested()) {
+            return scan;
+        }
+        const auto fields = split_tabs(line);
+        if (fields.size() != 12 || !valid_apt_name(fields[0], false) || fields[2].size() != 3) {
+            scan.error = tr("apt.database_unreadable");
+            return scan;
+        }
+        const auto status = fields[2];
+        if (status[1] == 'n' || status[1] == 'c') {
+            continue;
+        }
+        const auto name = fields[0];
+        const auto arch = fields[1];
+        if (!valid_apt_name(arch, false) || fields[3].empty()) {
+            scan.error = tr("apt.database_unreadable");
+            return scan;
+        }
+        InstalledPackage package;
+        package.name = std::string(name) + ":" + std::string(arch);
+        package.version = fields[3];
+        const auto kib = parse_uint64(fields[4]).value_or(0);
+        package.installed_bytes = std::min(kib, std::numeric_limits<std::uint64_t>::max() / 1024) * 1024;
+        package.explicitly_installed = explicit_names.contains(package.name) ||
+            ((arch == native || arch == "all") && explicit_names.contains(name));
+        package.protected_package = fields[5] == "yes" || fields[6] == "yes" ||
+            fields[7] == "required" || fields[7] == "important" ||
+            status[0] == 'h' || status.substr(1) != "i " || protected_apt_package(name);
+
+        for (const auto field : {fields[8], fields[9]}) {
+            for (const auto& dependency : relation_names(field)) {
+                required_by[dependency].push_back(package.name);
+            }
+        }
+        auto provided = relation_names(fields[10]);
+        provided.emplace_back(name);
+        aliases.push_back(std::move(provided));
+
+        if (package.explicitly_installed) {
+            const auto file_name = fields[11] == "same" || (arch != native && arch != "all")
+                                       ? package.name : std::string(name);
+            const auto list_path = info / (file_name + ".list");
+            struct stat stat_buffer {};
+            if (lstat(list_path.c_str(), &stat_buffer) == 0 && S_ISREG(stat_buffer.st_mode)) {
+                std::ifstream list(list_path);
+                std::vector<std::string> files;
+                std::string file;
+                while (std::getline(list, file)) {
+                    if (stop.stop_requested()) {
+                        return scan;
+                    }
+                    files.push_back(std::move(file));
+                }
+                if (list.eof() && !list.bad()) {
+                    package.installed_at = stat_buffer.st_mtim.tv_sec;
+                    inspect_usage(package, files, scan.scanned_at, mounts, running);
+                }
+            }
+        }
+
+        scan.packages.push_back(std::move(package));
+        if (progress) {
+            progress(scan.packages.size());
+        }
+    }
+
+    for (std::size_t index = 0; index < scan.packages.size(); ++index) {
+        auto& package = scan.packages[index];
+        for (const auto& alias : aliases[index]) {
+            if (const auto found = required_by.find(alias); found != required_by.end()) {
+                for (const auto& dependent : found->second) {
+                    if (dependent != package.name) {
+                        package.required_by.push_back(dependent);
+                    }
+                }
+            }
+        }
+        std::ranges::sort(package.required_by);
+        const auto duplicates = std::ranges::unique(package.required_by);
+        package.required_by.erase(duplicates.begin(), duplicates.end());
+    }
+    std::ranges::sort(scan.packages, {}, &InstalledPackage::name);
+    return scan;
+}
+
 std::vector<PackageDisuse> classify_installed_software(const InstalledSoftwareScan& scan,
                                                        unsigned unused_days) {
     std::vector<PackageDisuse> result;
@@ -535,7 +732,7 @@ std::vector<PackageDisuse> classify_installed_software(const InstalledSoftwareSc
             continue;
         }
         PackageDisuseState state = PackageDisuseState::unused;
-        if (protected_installed_package(package.name)) {
+        if (package.protected_package || protected_installed_package(package.name)) {
             state = PackageDisuseState::protected_package;
         } else if (package.running) {
             state = PackageDisuseState::running;
@@ -573,6 +770,7 @@ PackageRemovalPlan preview_package_removal(const InstalledSoftwareScan& scan,
     PackageRemovalPlan plan;
     plan.unused_days = unused_days;
     plan.scanned_at = scan.scanned_at;
+    plan.backend = scan.backend;
     if (unused_days == 0 || unused_days > kMaximumUnusedDays) {
         plan.error = tr("installed.bad_days");
         return plan;
@@ -590,8 +788,8 @@ PackageRemovalPlan preview_package_removal(const InstalledSoftwareScan& scan,
         return plan;
     }
     for (const auto& name : requested) {
-        if (!valid_package_name(name)) {
-            plan.error = tr("installed.bad_package_name");
+        if (!(scan.backend == PackageBackend::apt ? valid_apt_name(name, true) : valid_package_name(name))) {
+            plan.error = tr(scan.backend == PackageBackend::apt ? "apt.bad_package_name" : "installed.bad_package_name");
             return plan;
         }
     }
@@ -616,9 +814,10 @@ PackageRemovalPlan preview_package_removal(const InstalledSoftwareScan& scan,
     return plan;
 }
 
-PackageRemovalReport remove_packages(const PackageRemovalPlan& confirmed, const PacmanRunner& run,
+PackageRemovalReport remove_packages(const PackageRemovalPlan& confirmed, const PacmanRunner& command_runner,
                                      const fs::path& database, const fs::path& mountinfo,
-                                     std::int64_t now, const fs::path& proc) {
+                                     std::int64_t now, const fs::path& proc,
+                                     const fs::path& apt_info) {
     if (!confirmed.error.empty()) {
         return {PackageRemovalState::failed, {}, 0, confirmed.error};
     }
@@ -629,7 +828,12 @@ PackageRemovalReport remove_packages(const PackageRemovalPlan& confirmed, const 
         return {PackageRemovalState::failed, {}, 0, tr("installed.bad_days")};
     }
 
-    auto refreshed = scan_installed_software(database, mountinfo, now, run, {}, {}, proc);
+    const bool apt = confirmed.backend == PackageBackend::apt;
+    const auto& manager = package_manager(confirmed.backend);
+    const auto run = command_runner ? command_runner : manager.runner();
+    const PackageScanOptions options{mountinfo, proc, now, apt ? apt_info : database, {}, {}};
+    const auto rescan = [&] { return manager.scan_installed(options, run); };
+    auto refreshed = rescan();
     if (!refreshed.error.empty()) {
         return {PackageRemovalState::failed, {}, 0, std::move(refreshed.error)};
     }
@@ -640,12 +844,18 @@ PackageRemovalReport remove_packages(const PackageRemovalPlan& confirmed, const 
         return {PackageRemovalState::changed, std::move(current), 0, std::move(error)};
     }
 
-    std::vector<std::string> arguments{"/usr/bin/sudo", "--", "/usr/bin/pacman", "-R",
-                                       "--noconfirm", "--"};
-    arguments.insert(arguments.end(), names.begin(), names.end());
+    const auto check = manager.removal_arguments(names, true);
+    if (!check.empty()) {
+        const auto result = run(check, false);
+        if (result.status != 0) {
+            return {PackageRemovalState::failed, {}, 0, command_failure(result, apt)};
+        }
+    }
+
+    const auto arguments = manager.removal_arguments(names, false);
     const auto result = run(arguments, true);
 
-    auto after = scan_installed_software(database, mountinfo, now);
+    auto after = manager.scan_installed(options, apt ? run : manager.runner());
     if (!after.error.empty()) {
         return {PackageRemovalState::failed, {}, 0, std::move(after.error)};
     }
@@ -659,10 +869,10 @@ PackageRemovalReport remove_packages(const PackageRemovalPlan& confirmed, const 
     }
     const auto removed = names.size() - remaining;
     if (result.status != 0) {
-        return {PackageRemovalState::failed, {}, removed, command_failure(result)};
+        return {PackageRemovalState::failed, {}, removed, command_failure(result, apt)};
     }
     if (remaining != 0) {
-        return {PackageRemovalState::failed, {}, removed, tr("installed.recheck_failed")};
+        return {PackageRemovalState::failed, {}, removed, tr(apt ? "apt.recheck_failed" : "installed.recheck_failed")};
     }
     return {PackageRemovalState::completed, {}, removed, {}};
 }

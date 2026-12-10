@@ -1,3 +1,4 @@
+#include "preen/package_manager.hpp"
 #include "terminal_view.hpp"
 #include "terminal_handoff.hpp"
 
@@ -27,14 +28,19 @@ std::string usage_text(const InstalledPackage& package) {
 
 bool show_installed_software(const PacmanRunner& runner,
                              const std::filesystem::path& database,
-                             const std::filesystem::path& mountinfo, std::int64_t now) {
+                             const std::filesystem::path& mountinfo, std::int64_t now,
+                             PackageBackend backend) {
+    const bool apt = backend == PackageBackend::apt;
+    const auto& manager = package_manager(backend);
+    const PackageScanOptions options{mountinfo, "/proc", now, database, {}, {}};
+    const auto read_packages = [&] { return manager.scan_installed(options, runner); };
     erase();
     int height, width;
     getmaxyx(stdscr, height, width);
-    draw_line(0, width, tr("installed.loading"));
+    draw_line(0, width, tr(apt ? "apt.loading" : "installed.loading"));
     refresh();
 
-    auto scan = scan_installed_software(database, mountinfo, now, runner);
+    auto scan = read_packages();
     std::size_t threshold = 1;
     auto rows = classify_installed_software(scan, kThresholds[threshold]);
     std::set<std::string> selected;
@@ -59,7 +65,7 @@ bool show_installed_software(const PacmanRunner& runner,
     };
 
     const auto rescan = [&] {
-        scan = scan_installed_software(database, mountinfo, now, runner);
+        scan = read_packages();
         refresh_rows();
         selected.clear();
         report.reset();
@@ -73,7 +79,7 @@ bool show_installed_software(const PacmanRunner& runner,
         }
         executed = true;
         const Handoff native_terminal;
-        std::fputs(tr("installed.running").c_str(), stderr);
+        std::fputs(tr(apt ? "apt.running" : "installed.running").c_str(), stderr);
         std::fputc('\n', stderr);
         std::fflush(stderr);
         auto result = runner(arguments, true);
@@ -105,8 +111,8 @@ bool show_installed_software(const PacmanRunner& runner,
                 draw_line(1, width, trf("installed.result", report ? report->removed : 0,
                                         confirmed.packages.size()));
                 draw_line(2, width, report && !report->error.empty() ? report->error :
-                                                                       tr("installed.exited"));
-                draw_line(3, width, tr("installed.result_note"));
+                                                                       tr(apt ? "apt.exited" : "installed.exited"));
+                draw_line(3, width, tr(apt ? "apt.result_note" : "installed.result_note"));
                 draw_line(height - 1, width, tr("installed.back"));
             } else {
                 if (page == Page::confirmation) {
@@ -204,7 +210,7 @@ bool show_installed_software(const PacmanRunner& runner,
                 const auto detail = result.refreshed.error.empty()
                                         ? std::string(tr("installed.changed"))
                                         : result.refreshed.error;
-                scan = scan_installed_software(database, mountinfo, now, runner);
+                scan = read_packages();
                 refresh_rows();
                 selected.clear();
                 page = Page::list;

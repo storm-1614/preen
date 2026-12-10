@@ -5,7 +5,7 @@
 #include "preen/file_preview.hpp"
 #include "preen/i18n.hpp"
 #include "preen/large_files.hpp"
-#include "preen/installed_packages.hpp"
+#include "preen/package_manager.hpp"
 #include "preen/journal_cleanup.hpp"
 #include "preen/log_cleanup.hpp"
 #include "preen/pacman_cleanup.hpp"
@@ -1176,7 +1176,8 @@ private:
 
 class InstalledSoftwareJob {
 public:
-    explicit InstalledSoftwareJob(ftxui::ScreenInteractive& screen) : screen_(screen) {}
+    explicit InstalledSoftwareJob(ftxui::ScreenInteractive& screen, const PackageManager& manager)
+        : screen_(screen), manager_(manager) {}
     ~InstalledSoftwareJob() { cancel(); }
 
     void start() {
@@ -1187,13 +1188,14 @@ public:
         future_ = promise.get_future();
         worker_ = std::jthread([this, promise = std::move(promise)](std::stop_token stop) mutable {
             try {
-                promise.set_value(preen::scan_installed_software(
-                    "/var/lib/pacman/local", "/proc/self/mountinfo", 0, run_pacman_command,
-                    [this](std::size_t count) {
-                        progress_.store(count, std::memory_order_relaxed);
-                        maybe_post();
-                    },
-                    stop));
+                const auto progress = [this](std::size_t count) {
+                    progress_.store(count, std::memory_order_relaxed);
+                    maybe_post();
+                };
+                PackageScanOptions options;
+                options.progress = progress;
+                options.stop = stop;
+                promise.set_value(manager_.scan_installed(options, manager_.runner()));
             } catch (...) {
                 promise.set_exception(std::current_exception());
             }
@@ -1240,6 +1242,7 @@ private:
     }
 
     ftxui::ScreenInteractive& screen_;
+    const PackageManager& manager_;
     std::future<InstalledSoftwareScan> future_;
     std::jthread worker_;
     std::atomic<std::size_t> progress_{0};
@@ -2169,7 +2172,7 @@ class PacmanCleanupScreen final : public Screen {
 public:
     explicit PacmanCleanupScreen(ftxui::ScreenInteractive& screen)
         : screen_(screen), keep_(configured_pacman_keep()),
-          catalog_(preview_pacman(PacmanPolicy{keep_, {}}, runner_)),
+          catalog_(manager_.preview_cache(PackageCachePolicy{keep_, {}}, runner_)),
           groups_(preen::ui::package_groups(catalog_)) {
         rebuild_visible();
     }
@@ -2349,7 +2352,7 @@ public:
         }
         if (page_ == Page::confirmation) {
             if (is_char(event, "y") && height >= 7 && !confirmed_.candidates.empty()) {
-                auto result = clean_pacman(confirmed_, terminal_runner());
+                auto result = manager_.clean_cache(confirmed_, terminal_runner());
                 if (result.state == PacmanCleanupState::changed) {
                     confirmed_ = std::move(result.refreshed);
                     current_ = 0;
@@ -2410,7 +2413,7 @@ public:
                 return {};
             }
             PacmanPolicy policy{keep_, {selected_.begin(), selected_.end()}};
-            auto preview = preview_pacman(std::move(policy), runner_);
+            auto preview = manager_.preview_cache(std::move(policy), runner_);
             if (!preview.error.empty()) {
                 notice_ = std::move(preview.error);
             } else {
@@ -2459,7 +2462,7 @@ private:
     }
 
     void refresh_catalog() {
-        catalog_ = preview_pacman(PacmanPolicy{keep_, {}}, runner_);
+        catalog_ = manager_.preview_cache(PackageCachePolicy{keep_, {}}, runner_);
         groups_ = preen::ui::package_groups(catalog_);
         std::erase_if(selected_, [this](const auto& name) {
             return std::ranges::none_of(groups_, [&](const auto& group) { return group.name == name; });
@@ -2501,7 +2504,8 @@ private:
     }
 
     ftxui::ScreenInteractive& screen_;
-    PacmanRunner runner_ = run_pacman_command;
+    const PackageManager& manager_ = package_manager(PackageBackend::pacman);
+    PackageCommandRunner runner_ = manager_.runner();
     unsigned keep_;
     PacmanPlan catalog_;
     std::vector<preen::ui::PackageGroup> groups_;
@@ -2522,10 +2526,80 @@ private:
     VimState vim_;
 };
 
+class AptCacheScreen final : public Screen {
+public:
+    explicit AptCacheScreen(ftxui::ScreenInteractive& screen)
+        : screen_(screen), plan_(manager_.preview_cache({}, runner_)) {}
+
+    Element Render() override {
+        const auto size = view_size(screen_);
+        if (size.height < 7) {
+            return footer_notice(tr("common.window_back"));
+        }
+        std::vector<Element> lines;
+        lines.push_back(header_bar(tr("apt.cache_title")));
+        lines.push_back(footer_line(trf("apt.cache_summary", plan_.candidates.size(), format_bytes(plan_.estimated_bytes()))));
+        lines.push_back(footer_line(tr("apt.cache_scope")));
+        if (plan_.partial_unreadable) {
+            lines.push_back(footer_hint(tr("apt.cache_partial")));
+        }
+        const auto& message = plan_.error.empty() ? notice_ : plan_.error;
+        if (!message.empty()) {
+            lines.push_back(footer_hint(message));
+        }
+
+        const auto visible = page_capacity(size.height, static_cast<int>(lines.size()) + 1);
+        for (int offset = 0; offset < visible && first_ + offset < plan_.candidates.size(); ++offset) {
+            lines.push_back(footer_line(plan_.candidates[first_ + offset].path.native()));
+        }
+        lines.push_back(footer_line(tr(can_clean() ? "apt.cache_confirm" : "common.back")));
+        return ftxui::vbox(std::move(lines));
+    }
+
+    Transition OnEvent(const Event& event) override {
+        if (event == Event::Escape || is_char(event, "q") || is_char(event, "h")) {
+            return Transition::pop(executed_);
+        }
+        if ((is_char(event, "j") || event == Event::ArrowDown) && first_ + 1 < plan_.candidates.size()) {
+            ++first_;
+        } else if ((is_char(event, "k") || event == Event::ArrowUp) && first_ > 0) {
+            --first_;
+        } else if (is_char(event, "y") && can_clean() && view_size(screen_).height >= 7) {
+            const auto result = manager_.clean_cache(plan_, [&](auto args, bool interactive) {
+                executed_ = true;
+                CommandOutput output{};
+                screen_.WithRestoredIO([&] { output = runner_(args, interactive); })();
+                return output;
+            });
+            plan_ = result.refreshed;
+            first_ = 0;
+            finished_ = result.state != PackageCacheCleanupState::changed;
+            notice_ = !result.error.empty() ? result.error :
+                std::string(tr(finished_ ? "apt.cache_done" : "apt.cache_changed"));
+        }
+        return {};
+    }
+
+private:
+    [[nodiscard]] bool can_clean() const {
+        return !finished_ && plan_.error.empty() && (!plan_.candidates.empty() || plan_.partial_unreadable);
+    }
+
+    ftxui::ScreenInteractive& screen_;
+    const PackageManager& manager_ = package_manager(PackageBackend::apt);
+    PackageCommandRunner runner_ = manager_.runner();
+    PackageCachePlan plan_;
+    std::size_t first_ = 0;
+    bool finished_ = false;
+    bool executed_ = false;
+    std::string notice_;
+};
+
 class InstalledSoftwareScreen final : public Screen {
 public:
     explicit InstalledSoftwareScreen(ftxui::ScreenInteractive& screen)
-        : screen_(screen), job_(screen) {}
+        : screen_(screen), backend_(system_package_backend()), apt_(backend_ == PackageBackend::apt),
+          job_(screen, package_manager(backend_)), runner_(package_manager(backend_).runner()) {}
 
     [[nodiscard]] bool can_open_help() const override { return !filter_active_; }
 
@@ -2554,7 +2628,7 @@ public:
         std::vector<Element> lines;
         lines.push_back(header_bar(trf("installed.title", days())));
         if (job_.pending()) {
-            lines.push_back(footer_hint(tr("installed.loading")));
+            lines.push_back(footer_hint(tr(apt_ ? "apt.loading" : "installed.loading")));
             if (job_.progress() != 0) {
                 lines.push_back(footer_hint(trf("installed.progress", job_.progress())));
             }
@@ -2574,8 +2648,8 @@ public:
                 trf("installed.result", report_ ? report_->removed : 0, plan_.packages.size()),
                 completed ? ftxui::Color::GreenLight : ftxui::Color::YellowLight));
             lines.push_back(report_ && !report_->error.empty() ? footer_notice(report_->error) :
-                                                                 footer_hint(tr("installed.exited")));
-            lines.push_back(footer_line(tr("installed.result_note"), ftxui::Color::GrayLight));
+                                                                 footer_hint(tr(apt_ ? "apt.exited" : "installed.exited")));
+            lines.push_back(footer_line(tr(apt_ ? "apt.result_note" : "installed.result_note"), ftxui::Color::GrayLight));
             lines.push_back(ftxui::filler());
             lines.push_back(footer_line(tr("installed.back")));
             return ftxui::vbox(std::move(lines));
@@ -2883,7 +2957,7 @@ private:
         executed_ = true;
         CommandOutput result{};
         auto restored = screen_.WithRestoredIO([&] {
-            std::fputs(tr("installed.running").c_str(), stderr);
+            std::fputs(tr(apt_ ? "apt.running" : "installed.running").c_str(), stderr);
             std::fputc('\n', stderr);
             std::fflush(stderr);
             result = runner_(arguments, true);
@@ -2908,8 +2982,10 @@ private:
     }
 
     ftxui::ScreenInteractive& screen_;
-    PacmanRunner runner_ = run_pacman_command;
+    PackageBackend backend_;
+    bool apt_;
     InstalledSoftwareJob job_;
+    PacmanRunner runner_;
     InstalledSoftwareScan scan_;
     std::vector<PackageDisuse> rows_;
     std::vector<std::size_t> visible_;
@@ -3940,7 +4016,8 @@ public:
         } else if (sources_[source_].category == DiskCategory::trash) {
             hint = tr("trash.open_hint");
         } else if (sources_[source_].category == DiskCategory::package_cache) {
-            hint = tr("scan.pacman_hint");
+            hint = tr(sources_[source_].package_backend == PackageBackend::apt
+                          ? "apt.cache_hint" : "scan.pacman_hint");
         } else if (sources_[source_].category == DiskCategory::system_cache) {
             hint = tr("scan.system_cache_hint");
         } else if (sources_[source_].category == DiskCategory::system_logs) {
@@ -4173,6 +4250,9 @@ private:
                 screen_, roots.empty() ? source.root : roots.front().root));
         }
         if (source.category == DiskCategory::package_cache && !select_entry) {
+            if (source.package_backend == PackageBackend::apt) {
+                return Transition::push(std::make_unique<AptCacheScreen>(screen_));
+            }
             return Transition::push(std::make_unique<PacmanCleanupScreen>(screen_));
         }
         if (source.category == DiskCategory::system_logs && !select_entry) {
