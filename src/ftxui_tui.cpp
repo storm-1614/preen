@@ -357,9 +357,15 @@ Element action_bar(std::string text, int width) {
                                                             bg(ftxui::Color::Yellow);
 }
 
+std::string elide_text(const std::string& text, int width, bool keep_tail = false);
+
 Element list_row(std::string prefix, std::string size, std::string text, bool selected,
                  ftxui::Color text_color = ftxui::Color::White,
-                 ftxui::Color prefix_color = ftxui::Color::GrayDark) {
+                 ftxui::Color prefix_color = ftxui::Color::GrayDark,
+                 int max_text_width = 0) {
+    if (max_text_width > 0) {
+        text = elide_text(text, max_text_width);
+    }
     std::vector<Element> cells;
     if (!prefix.empty()) {
         cells.push_back(ftxui::text(std::move(prefix)) |
@@ -454,6 +460,170 @@ Element filter_bar(std::string label, const std::string& text) {
                         ftxui::filler() | bg(ftxui::Color::Cyan)});
 }
 
+
+struct DetailField {
+    std::string label;
+    std::string value;
+    ftxui::Color color = ftxui::Color::White;
+    bool keep_tail = false;
+};
+
+struct FileDetail {
+    fs::path path;
+    bool directory = false;
+    bool symlink = false;
+    bool regular = false;
+    std::uint64_t size = 0;
+    std::int64_t modified = 0;
+};
+
+constexpr int detail_pane_min_width = 100;
+constexpr int detail_pane_width = 38;
+constexpr int detail_inner_width = detail_pane_width - 4;
+
+bool detail_pane_fits(int width) {
+    return width >= detail_pane_min_width;
+}
+
+// Truncate text to a display width, counting wide glyphs correctly. The
+// ellipsis takes one column; keep_tail preserves the end of a path.
+std::string elide_text(const std::string& text, int width, bool keep_tail) {
+    if (width <= 0) {
+        return {};
+    }
+    if (ftxui::string_width(text) <= width) {
+        return text;
+    }
+    if (width == 1) {
+        return "…";
+    }
+    std::vector<std::pair<std::size_t, std::size_t>> glyphs;
+    for (std::size_t i = 0; i < text.size();) {
+        std::size_t length = 1;
+        const auto lead = static_cast<unsigned char>(text[i]);
+        if ((lead & 0xE0) == 0xC0) {
+            length = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            length = 3;
+        } else if ((lead & 0xF8) == 0xF0) {
+            length = 4;
+        }
+        length = std::min(length, text.size() - i);
+        glyphs.emplace_back(i, length);
+        i += length;
+    }
+    const int budget = width - 1;
+    std::string out;
+    int used = 0;
+    if (keep_tail) {
+        for (auto it = glyphs.rbegin(); it != glyphs.rend(); ++it) {
+            const auto glyph = text.substr(it->first, it->second);
+            const int glyph_width = ftxui::string_width(glyph);
+            if (used + glyph_width > budget) {
+                break;
+            }
+            out.insert(0, glyph);
+            used += glyph_width;
+        }
+        out.insert(0, "…");
+    } else {
+        for (const auto& [offset, length] : glyphs) {
+            const auto glyph = text.substr(offset, length);
+            const int glyph_width = ftxui::string_width(glyph);
+            if (used + glyph_width > budget) {
+                break;
+            }
+            out += glyph;
+            used += glyph_width;
+        }
+        out += "…";
+    }
+    return out;
+}
+
+FileDetail read_file_detail(const fs::path& path, std::uint64_t size) {
+    FileDetail detail;
+    detail.path = path;
+    detail.size = size;
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    if (!error) {
+        detail.symlink = fs::is_symlink(status);
+        detail.directory = fs::is_directory(status);
+        detail.regular = fs::is_regular_file(status);
+    }
+    const auto write_time = fs::last_write_time(path, error);
+    if (!error) {
+        detail.modified = std::chrono::system_clock::to_time_t(
+            std::chrono::file_clock::to_sys(write_time));
+    }
+    return detail;
+}
+
+std::string detail_type_label(const FileDetail& detail) {
+    if (detail.directory) {
+        return tr("file.directory");
+    }
+    if (detail.symlink) {
+        return tr("file.symlink");
+    }
+    if (detail.regular) {
+        return tr("file.regular");
+    }
+    return tr("file.other");
+}
+
+std::vector<DetailField> detail_fields(const FileDetail& detail, std::string rule = {}) {
+    std::vector<DetailField> fields;
+    fields.push_back({std::string(tr("detail.path")), detail.path.native(),
+                      ftxui::Color::White, true});
+    fields.push_back({std::string(tr("detail.type")), detail_type_label(detail),
+                      ftxui::Color::Yellow});
+    fields.push_back({std::string(tr("detail.size")), preen::format_bytes(detail.size),
+                      ftxui::Color::Cyan});
+    if (detail.modified > 0) {
+        fields.push_back({std::string(tr("detail.modified")),
+                          format_index_time(detail.modified), ftxui::Color::GrayLight});
+    }
+    if (!rule.empty()) {
+        fields.push_back({std::string(tr("detail.rule")), std::move(rule),
+                          ftxui::Color::Green});
+    }
+    return fields;
+}
+
+std::string detail_summary(const FileDetail& detail, std::string_view rule = {}) {
+    std::string text = "› " + detail.path.filename().native();
+    text += "  ·  " + detail_type_label(detail);
+    text += "  ·  " + preen::format_bytes(detail.size);
+    if (detail.modified > 0) {
+        text += "  ·  " + format_index_time(detail.modified);
+    }
+    if (!rule.empty()) {
+        text += "  ·  " + std::string(rule);
+    }
+    return text;
+}
+
+Element detail_pane(std::vector<DetailField> fields, int height) {
+    std::vector<Element> lines;
+    for (const auto& field : fields) {
+        lines.push_back(ftxui::text(elide_text(field.label, detail_inner_width)) |
+                        fg(ftxui::Color::GrayDark));
+        lines.push_back(ftxui::text(elide_text(field.value, detail_inner_width,
+                                               field.keep_tail)) |
+                        fg(field.color));
+        lines.push_back(ftxui::text(" "));
+    }
+    auto title = ftxui::text(" " + std::string(tr("detail.title")) + " ") | ftxui::bold;
+    if (!theme().mono) {
+        title = std::move(title) | fg(ftxui::Color::Cyan);
+    }
+    auto content = ftxui::vbox(std::move(lines)) | ftxui::flex;
+    return ftxui::window(std::move(title), std::move(content)) |
+           ftxui::size(ftxui::WIDTH, ftxui::EQUAL, detail_pane_width) |
+           ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, std::max(3, height));
+}
 
 Element flex_rows(std::vector<Element> rows) {
     if (rows.empty()) {
@@ -957,6 +1127,7 @@ public:
     Element Render() override {
         const auto size = view_size(screen_);
         const int height = size.height;
+        const int width = size.width;
         if (height <= 0) {
             return ftxui::text("");
         }
@@ -1022,6 +1193,9 @@ public:
         const auto visible = static_cast<std::size_t>(capacity);
         const auto first = visible != 0 && cursor_ >= visible ? cursor_ + 1 - visible : 0;
         const auto rows = row_count();
+        const int text_width = page_ == Page::list && detail_pane_fits(width)
+                                   ? std::max(4, width - detail_pane_width - 16)
+                                   : 0;
         std::vector<Element> row_elements;
         for (std::size_t row = first; row < rows && row - first < visible; ++row) {
             if (page_ == Page::list) {
@@ -1031,7 +1205,8 @@ public:
                                                 file.relative_path.native(), row == cursor_,
                                                 ftxui::Color::White,
                                                 selected_.contains(row) ? ftxui::Color::Green :
-                                                                          ftxui::Color::GrayDark));
+                                                                          ftxui::Color::GrayDark,
+                                                text_width));
             } else if (page_ == Page::issues) {
                 const auto& issue = result_.issues[row];
                 row_elements.push_back(text_row(issue.path.native() + "  (" + issue.error.message() + ")",
@@ -1058,7 +1233,24 @@ public:
         if (rows == 0 && page_ == Page::list) {
             lines.push_back(footer_notice(trf("large.no_files", preen::format_bytes(min_bytes()))));
         }
-        lines.push_back(flex_rows(std::move(row_elements)));
+        std::optional<FileDetail> selected_detail;
+        if (page_ == Page::list && rows != 0 && cursor_ < rows) {
+            const auto& file = result_.files[cursor_];
+            FileDetail detail;
+            detail.path = root_ / file.relative_path;
+            detail.regular = true;
+            detail.size = file.allocated_bytes;
+            detail.modified = file.modified_seconds;
+            selected_detail = std::move(detail);
+        }
+        const bool detail_visible = detail_pane_fits(width) && selected_detail.has_value();
+        auto list = flex_rows(std::move(row_elements));
+        if (detail_visible) {
+            lines.push_back(ftxui::hbox({std::move(list) | ftxui::flex,
+                                         detail_pane(detail_fields(*selected_detail), capacity)}));
+        } else {
+            lines.push_back(std::move(list));
+        }
         if (page_ == Page::list) {
             std::uint64_t total = 0;
             for (const auto index : selected_) {
@@ -1066,11 +1258,15 @@ public:
                     total += result_.files[index].allocated_bytes;
                 }
             }
-            lines.push_back(!notice_.empty() ? footer_notice(notice_) :
-                            footer_hint(selected_.empty()
-                                            ? trf("large.issues_count", result_.issues.size())
-                                            : trf("large.selected", selected_.size(),
-                                                  preen::format_bytes(total))));
+            std::string hint;
+            if (!selected_.empty()) {
+                hint = trf("large.selected", selected_.size(), preen::format_bytes(total));
+            } else if (!detail_visible && selected_detail.has_value()) {
+                hint = elide_text(detail_summary(*selected_detail), std::max(1, width - 1));
+            } else {
+                hint = trf("large.issues_count", result_.issues.size());
+            }
+            lines.push_back(!notice_.empty() ? footer_notice(notice_) : footer_hint(std::move(hint)));
             lines.push_back(footer_line(tr("vim.large.keys")));
         } else if (page_ == Page::issues) {
             lines.push_back(footer_line(tr("vim.large.issue_keys")));
@@ -1448,6 +1644,25 @@ public:
             display_root /= folder_;
         }
         lines.push_back(header_bar(trf("cleanup.title", display_root.native())));
+        std::optional<FileDetail> selected_detail;
+        std::string selected_rule;
+        if (page_ == Page::preview && current_ < visible_.size()) {
+            const auto& row = entries_[visible_[current_]];
+            auto detail = read_file_detail((cache_home_ / folder_ / row.name).lexically_normal(),
+                                           row.bytes);
+            detail.directory = detail.directory || row.folder || row.directory;
+            selected_detail = std::move(detail);
+            std::set<std::string> labels;
+            for (const auto index : row.members) {
+                labels.insert(plan_.candidates()[index].rule_label);
+            }
+            for (const auto& label : labels) {
+                if (!selected_rule.empty()) {
+                    selected_rule += ", ";
+                }
+                selected_rule += label;
+            }
+        }
         if (page_ == Page::report) {
             const auto removed = std::count_if(report_->begin(), report_->end(), [](const auto& result) {
                 return result.state == CleanupState::removed;
@@ -1467,6 +1682,13 @@ public:
             lines.push_back(footer_hint(std::move(summary)));
             if (page_ == Page::preview && visible_.empty() && !filter_.empty()) {
                 lines.push_back(footer_notice(tr("list.no_matches")));
+            } else if (page_ == Page::preview && !detail_pane_fits(width) &&
+                       selected_detail.has_value()) {
+                std::string line = detail_summary(*selected_detail, selected_rule);
+                if (!plan_.issues().empty()) {
+                    line += "  ·  " + trf("cleanup.read_errors", plan_.issues().size());
+                }
+                lines.push_back(footer_hint(elide_text(line, std::max(1, width - 1))));
             } else {
                 lines.push_back(footer_line(trf("cleanup.read_errors", plan_.issues().size()),
                                             plan_.issues().empty() ? ftxui::Color::GrayDark :
@@ -1478,6 +1700,9 @@ public:
         const auto visible = static_cast<std::size_t>(capacity);
         const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
         const auto rows = row_count();
+        const int text_width = page_ == Page::preview && detail_pane_fits(width)
+                                   ? std::max(4, width - detail_pane_width - 16)
+                                   : 0;
         std::vector<Element> row_elements;
         for (std::size_t i = first; i < rows && i - first < visible; ++i) {
             if (page_ == Page::report) {
@@ -1521,11 +1746,19 @@ public:
                                                                           ftxui::Color::White;
                 row_elements.push_back(list_row(marker, preen::ui::size_column(entry.bytes),
                                                 std::move(name), i == current_, text_color,
-                                                marker_color));
+                                                marker_color, text_width));
             }
         }
 
-        lines.push_back(flex_rows(std::move(row_elements)));
+        const bool detail_visible = page_ == Page::preview && detail_pane_fits(width) &&
+                                    selected_detail.has_value();
+        auto list = flex_rows(std::move(row_elements));
+        if (detail_visible) {
+            lines.push_back(ftxui::hbox({std::move(list) | ftxui::flex,
+                                         detail_pane(detail_fields(*selected_detail, selected_rule), capacity)}));
+        } else {
+            lines.push_back(std::move(list));
+        }
         if (page_ == Page::confirm) {
             lines.push_back(action_bar(tr("cleanup.confirm"), width));
         } else if (page_ == Page::preview) {
@@ -3452,6 +3685,7 @@ public:
     Element Render() override {
         const auto size = view_size(screen_);
         const int height = size.height;
+        const int width = size.width;
         if (height <= 0) {
             return ftxui::text("");
         }
@@ -3487,6 +3721,8 @@ public:
         const auto visible = static_cast<std::size_t>(capacity);
         const auto first = visible != 0 && selection_ >= visible ? selection_ + 1 - visible : 0;
         const auto rows = row_count();
+        const bool pane_fits = detail_pane_fits(width) && !issues_visible_ && rows != 0;
+        const int text_width = pane_fits ? std::max(4, width - detail_pane_width - 16) : 0;
         std::vector<Element> row_elements;
         for (std::size_t index = first; index < rows && index - first < visible; ++index) {
             const auto source_index = visible_[index];
@@ -3506,7 +3742,8 @@ public:
                                                 directory ? ftxui::Color::Yellow :
                                                             ftxui::Color::White,
                                                 cleanable ? ftxui::Color::Green :
-                                                            ftxui::Color::GrayDark));
+                                                            ftxui::Color::GrayDark,
+                                                text_width));
             }
         }
 
@@ -3520,11 +3757,26 @@ public:
         } else if (sources_[source_].category == DiskCategory::system_logs) {
             hint = tr("log.open_hint");
         }
-        lines.push_back(flex_rows(std::move(row_elements)));
+        std::optional<FileDetail> selected_detail;
+        if (!issues_visible_ && rows != 0 && selection_ < rows) {
+            const auto& entry = result_.entries[visible_[selection_]];
+            selected_detail = read_file_detail(root_ / entry.name, entry.allocated_bytes);
+        }
+        const bool detail_visible = detail_pane_fits(width) && selected_detail.has_value();
+        auto list = flex_rows(std::move(row_elements));
+        if (detail_visible) {
+            lines.push_back(ftxui::hbox({std::move(list) | ftxui::flex,
+                                         detail_pane(detail_fields(*selected_detail), capacity)}));
+        } else {
+            lines.push_back(std::move(list));
+        }
         if (!notice_.empty()) {
             lines.push_back(footer_notice(notice_));
         } else if (rows == 0 && !filter_.empty()) {
             lines.push_back(footer_notice(tr("list.no_matches")));
+        } else if (!detail_visible && selected_detail.has_value()) {
+            lines.push_back(footer_hint(elide_text(detail_summary(*selected_detail),
+                                                   std::max(1, width - 1))));
         } else {
             lines.push_back(footer_hint(hint.empty() ? std::string(" ") : hint));
         }

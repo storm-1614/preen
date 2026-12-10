@@ -32,9 +32,26 @@ def expect_any(fd, labels):
     raise AssertionError(f"missing any of {labels!r}: {bytes(output[-900:])!r}")
 
 
-def open_terminal(arguments, environment):
+def expect_all(fd, labels):
+    output = bytearray()
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        try:
+            output.extend(os.read(fd, 65536))
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            break
+        if all(label in output for label in labels):
+            return
+    raise AssertionError(f"missing all of {labels!r}: {bytes(output[-900:])!r}")
+
+
+def open_terminal(arguments, environment, columns=110, rows=24):
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
     process = subprocess.Popen(
         arguments,
         stdin=slave,
@@ -77,6 +94,54 @@ def navigation(binary, root):
         os.write(master, b"gg")
         os.write(master, b"\r")
         expect_output(master, b"only-here")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def detail_pane(binary, root):
+    (root / "root-file").write_bytes(b"x" * 1024)
+    (root / "subdir").mkdir()
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment()
+    )
+    try:
+        expect_all(master, [b"Details", b"Path", b"Modified", b"Regular file"])
+        os.write(master, b"j")
+        expect_output(master, b"Directory")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def detail_narrow(binary, root):
+    (root / "root-file").write_bytes(b"x" * 1024)
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment(), columns=80
+    )
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            readable, _, _ = select.select([master], [], [], 0.1)
+            if readable:
+                try:
+                    output.extend(os.read(master, 65536))
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+            if b"\xe2\x80\xba " in output and b"Regular file" in output:
+                break
+        assert b"\xe2\x80\xba " in output, "missing folded detail line"
+        assert b"Regular file" in output, "missing folded detail type"
+        assert b"Details" not in output, "detail pane should collapse on narrow terminals"
         os.write(master, b"q")
         assert process.wait(timeout=4) == 0
     finally:
@@ -660,6 +725,10 @@ def main():
             (root / "nested" / "only-here").write_bytes(b"x" * 32768)
             (root / "root-file").write_bytes(b"x")
             navigation(binary, root)
+        elif mode == "detail_pane":
+            detail_pane(binary, root)
+        elif mode == "detail_narrow":
+            detail_narrow(binary, root)
         elif mode == "colors":
             colors(binary, root)
         elif mode == "default":
