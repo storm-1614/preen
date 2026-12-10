@@ -4,6 +4,8 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 理羽是一款 Linux 终端磁盘清理工具。你可以按类别查看占用，展开到具体文件，再勾选要清理的内容。界面默认英文，支持简体中文。
 
+![](./img/overview.png)  
+
 ## Features
 
 - **Storage overview.** Browse application caches, Pacman package caches, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only.
@@ -25,7 +27,7 @@ On Arch Linux, install the build dependencies:
 sudo pacman -S --needed base-devel cmake ninja ncurses sqlite tomlplusplus
 ```
 
-Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install. Rules that rewrite protected files use `sudo` with the narrow `preen-log-helper` binary built alongside preen; run preen from its build tree or install the helper at `/usr/lib/preen/preen-log-helper`. Installed-software removal uses `sudo` and `pacman -R`; preen never runs those privileged commands itself. Launch preen as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
+Install `pacman-contrib` to enable Pacman cache cleanup. The system's `sudo` handles authentication when `paccache` needs elevated permissions. System log cleanup uses the `journalctl` and `sudo` tools from a standard Arch install, and also authenticates through `sudo`. Installed-software removal uses `sudo` and `pacman -R`; preen never runs those privileged commands itself. Launch preen as your normal user. [Arch package details](https://archlinux.org/packages/extra/x86_64/pacman-contrib/)
 
 From the repository root:
 
@@ -66,11 +68,15 @@ Four theme choices are available: `auto`, `dark` (default), `light`, and
 terminal background reported by `COLORFGBG` and falls back to dark. In the dark theme the blue title bar and yellow `FTXUI · theme` badge
 distinguish the interface; selected rows use a bright blue background, sizes
 are cyan, folders are yellow, status or result rows use green, yellow, and red,
-and the bottom key hints are bright white. Press `?` or `F1` for the localized
-key help; inside a text prompt use `F1`. Directory browsing, cache cleanup,
-and the Pacman package list use a vim-style `/` filter bar at the bottom of the
-screen; `Esc` cancels the current filter, then `n` / `N` jumps between matches
-and `s` toggles size/name sorting.
+and the bottom key hints are bright white. Directory browsing, cache cleanup, Pacman, and installed-package
+lists use a vim-style `/` filter bar at the bottom of the screen; `Esc` cancels
+the current filter. Directory, cache, and Pacman lists also support `n` / `N`
+match jumps and `s` sorting. Directory browsing, large-file results, and the
+application-cache preview show a **Details** side pane on terminals at least
+100 columns wide, with the selected item's path, type, allocated size,
+modification time, and matching cleanup rule; on narrower terminals the same
+information collapses to one line above the key hints. Press `?` or `F1` for
+the localized key help; inside a text prompt use `F1`.
 
 | Key | Action |
 | --- | --- |
@@ -186,7 +192,7 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [ ] Move scan and cleanup into cancellable shared application jobs for the TUI and GUI.
 - [x] Add `/` filtering, `n` / `N` match jumps, and `s` sorting to the directory, application cache, and Pacman lists.
 - [x] Persist theme, language, default frontend, and enabled rules in XDG config; add a theme picker and an `auto` theme.
-- [ ] Add a side detail pane with path, size, mtime, type, and matching rule metadata.
+- [x] Add a side detail pane with path, size, mtime, type, and matching rule metadata.
 - [ ] Add per-item confirmation exclusions, report export, copy-path, free-space delta, and typed confirmation for large deletions.
 - [ ] Add ASCII icon and no-color modes, long-path elision or horizontal scrolling, and a compact small-terminal layout.
 - [ ] Add mouse support for click selection, wheel scrolling, double-click open, and confirmation actions.
