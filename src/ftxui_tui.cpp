@@ -1,5 +1,6 @@
 #include "preen/cache_cleanup.hpp"
 #include "preen/disk_sources.hpp"
+#include "preen/file_preview.hpp"
 #include "preen/i18n.hpp"
 #include "preen/large_files.hpp"
 #include "preen/installed_packages.hpp"
@@ -21,6 +22,11 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/string.hpp>
 #include <ftxui/screen/terminal.hpp>
+
+#include <grp.h>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -466,6 +472,7 @@ struct DetailField {
     std::string value;
     ftxui::Color color = ftxui::Color::White;
     bool keep_tail = false;
+    bool wide = false;
 };
 
 struct FileDetail {
@@ -475,10 +482,13 @@ struct FileDetail {
     bool regular = false;
     std::uint64_t size = 0;
     std::int64_t modified = 0;
+    std::string permissions;
+    std::string owner;
+    std::string target;
 };
 
-constexpr int detail_pane_min_width = 100;
-constexpr int detail_pane_width = 38;
+constexpr int detail_pane_min_width = 104;
+constexpr int detail_pane_width = 42;
 constexpr int detail_inner_width = detail_pane_width - 4;
 
 bool detail_pane_fits(int width) {
@@ -541,21 +551,57 @@ std::string elide_text(const std::string& text, int width, bool keep_tail) {
     return out;
 }
 
+std::string permission_text(mode_t mode) {
+    constexpr std::array<mode_t, 9> bits{S_IRUSR, S_IWUSR, S_IXUSR, S_IRGRP, S_IWGRP,
+                                         S_IXGRP, S_IROTH, S_IWOTH, S_IXOTH};
+    constexpr std::string_view letters = "rwxrwxrwx";
+    std::string text = "---------";
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+        if ((mode & bits[i]) != 0) {
+            text[i] = letters[i];
+        }
+    }
+    return text;
+}
+
+std::string owner_text(uid_t uid, gid_t gid) {
+    std::array<char, 1024> buffer{};
+    std::string user_name = std::to_string(uid);
+    passwd user_entry{};
+    passwd* user_result = nullptr;
+    if (getpwuid_r(uid, &user_entry, buffer.data(), buffer.size(), &user_result) == 0 &&
+        user_result != nullptr) {
+        user_name = user_result->pw_name;
+    }
+    std::string group_name = std::to_string(gid);
+    group group_entry{};
+    group* group_result = nullptr;
+    if (getgrgid_r(gid, &group_entry, buffer.data(), buffer.size(), &group_result) == 0 &&
+        group_result != nullptr) {
+        group_name = group_result->gr_name;
+    }
+    return user_name + ":" + group_name;
+}
+
 FileDetail read_file_detail(const fs::path& path, std::uint64_t size) {
     FileDetail detail;
     detail.path = path;
     detail.size = size;
-    std::error_code error;
-    const auto status = fs::symlink_status(path, error);
-    if (!error) {
-        detail.symlink = fs::is_symlink(status);
-        detail.directory = fs::is_directory(status);
-        detail.regular = fs::is_regular_file(status);
+    struct stat status {};
+    if (::lstat(path.c_str(), &status) == 0) {
+        detail.directory = S_ISDIR(status.st_mode);
+        detail.symlink = S_ISLNK(status.st_mode);
+        detail.regular = S_ISREG(status.st_mode);
+        detail.modified = status.st_mtime;
+        detail.permissions = permission_text(status.st_mode);
+        detail.owner = owner_text(status.st_uid, status.st_gid);
     }
-    const auto write_time = fs::last_write_time(path, error);
-    if (!error) {
-        detail.modified = std::chrono::system_clock::to_time_t(
-            std::chrono::file_clock::to_sys(write_time));
+    if (detail.symlink) {
+        std::error_code error;
+        const auto target = fs::read_symlink(path, error);
+        if (!error) {
+            detail.target = target.native();
+        }
     }
     return detail;
 }
@@ -576,7 +622,7 @@ std::string detail_type_label(const FileDetail& detail) {
 std::vector<DetailField> detail_fields(const FileDetail& detail, std::string rule = {}) {
     std::vector<DetailField> fields;
     fields.push_back({std::string(tr("detail.path")), detail.path.native(),
-                      ftxui::Color::White, true});
+                      ftxui::Color::White, true, true});
     fields.push_back({std::string(tr("detail.type")), detail_type_label(detail),
                       ftxui::Color::Yellow});
     fields.push_back({std::string(tr("detail.size")), preen::format_bytes(detail.size),
@@ -584,6 +630,18 @@ std::vector<DetailField> detail_fields(const FileDetail& detail, std::string rul
     if (detail.modified > 0) {
         fields.push_back({std::string(tr("detail.modified")),
                           format_index_time(detail.modified), ftxui::Color::GrayLight});
+    }
+    if (!detail.permissions.empty()) {
+        fields.push_back({std::string(tr("detail.permissions")), detail.permissions,
+                          ftxui::Color::GrayLight});
+    }
+    if (!detail.owner.empty()) {
+        fields.push_back({std::string(tr("detail.owner")), detail.owner,
+                          ftxui::Color::GrayLight});
+    }
+    if (!detail.target.empty()) {
+        fields.push_back({std::string(tr("detail.target")), detail.target,
+                          ftxui::Color::Cyan, true});
     }
     if (!rule.empty()) {
         fields.push_back({std::string(tr("detail.rule")), std::move(rule),
@@ -605,15 +663,135 @@ std::string detail_summary(const FileDetail& detail, std::string_view rule = {})
     return text;
 }
 
-Element detail_pane(std::vector<DetailField> fields, int height) {
+int detail_field_rows(const std::vector<DetailField>& fields) {
+    int rows = 0;
+    for (const auto& field : fields) {
+        rows += field.wide ? 2 : 1;
+    }
+    return rows;
+}
+
+int detail_label_width(const std::vector<DetailField>& fields) {
+    int width = 0;
+    for (const auto& field : fields) {
+        if (!field.wide) {
+            width = std::max(width, ftxui::string_width(field.label));
+        }
+    }
+    return std::min(detail_inner_width / 2, width + 1);
+}
+
+int detail_preview_rows(const std::vector<DetailField>& fields, int height) {
+    const int content = std::max(3, height) - 2;
+    return std::max(0, content - detail_field_rows(fields) - 2);
+}
+
+struct PreviewCache {
+    std::optional<FilePreview> preview;
+    fs::path path;
+    std::int64_t modified = 0;
+    std::uint64_t size = 0;
+    int rows = 0;
+
+    void ensure(const FileDetail& detail, int wanted_rows) {
+        if (wanted_rows <= 0) {
+            preview.reset();
+            path.clear();
+            rows = 0;
+            return;
+        }
+        if (preview.has_value() && path == detail.path && modified == detail.modified &&
+            size == detail.size && rows == wanted_rows) {
+            return;
+        }
+        preview = load_file_preview(detail.path, {detail_inner_width, wanted_rows});
+        path = detail.path;
+        modified = detail.modified;
+        size = detail.size;
+        rows = wanted_rows;
+    }
+};
+
+std::array<std::uint8_t, 3> preview_pixel(const PreviewImage& image, int x, int y) {
+    const auto* pixel = image.rgb.data() +
+                        (static_cast<std::size_t>(y) * image.width + x) * 3;
+    return {pixel[0], pixel[1], pixel[2]};
+}
+
+Element preview_image_element(const PreviewImage& image, int columns) {
+    const int width = std::min(image.width, columns);
+    constexpr std::array<std::string_view, 5> shades{" ", "░", "▒", "▓", "█"};
+    std::vector<Element> rows;
+    rows.reserve(static_cast<std::size_t>((image.height + 1) / 2));
+    for (int y = 0; y < image.height; y += 2) {
+        std::vector<Element> cells;
+        cells.reserve(static_cast<std::size_t>(width));
+        for (int x = 0; x < width; ++x) {
+            const auto top = preview_pixel(image, x, y);
+            const auto bottom = preview_pixel(image, x, std::min(y + 1, image.height - 1));
+            if (theme().mono) {
+                const int luminance = (top[0] + top[1] + top[2] + bottom[0] + bottom[1] +
+                                       bottom[2]) / 6;
+                cells.push_back(ftxui::text(std::string(shades[std::clamp(luminance / 52, 0, 4)])));
+            } else {
+                cells.push_back(ftxui::text("▀") |
+                                fg(ftxui::Color::RGB(top[0], top[1], top[2])) |
+                                bg(ftxui::Color::RGB(bottom[0], bottom[1], bottom[2])));
+            }
+        }
+        rows.push_back(ftxui::hbox(std::move(cells)));
+    }
+    return ftxui::vbox(std::move(rows));
+}
+
+Element preview_element(const FilePreview& preview, int rows, int columns) {
+    if (preview.kind == PreviewKind::image && !preview.image.empty()) {
+        return preview_image_element(preview.image, columns);
+    }
+    if (preview.kind == PreviewKind::text && !preview.lines.empty()) {
+        std::vector<Element> lines;
+        for (std::size_t i = 0; i < preview.lines.size() && static_cast<int>(i) < rows; ++i) {
+            lines.push_back(ftxui::text(elide_text(preview.lines[i], columns)) |
+                            fg(ftxui::Color::GrayLight));
+        }
+        return ftxui::vbox(std::move(lines));
+    }
+    if (!preview.note_key.empty()) {
+        return ftxui::text(tr(preview.note_key)) | fg(ftxui::Color::GrayDark);
+    }
+    return ftxui::text("");
+}
+
+Element detail_pane(std::vector<DetailField> fields,
+                    const std::optional<FilePreview>& preview, int height) {
+    const int label_width = detail_label_width(fields);
     std::vector<Element> lines;
     for (const auto& field : fields) {
-        lines.push_back(ftxui::text(elide_text(field.label, detail_inner_width)) |
-                        fg(ftxui::Color::GrayDark));
-        lines.push_back(ftxui::text(elide_text(field.value, detail_inner_width,
-                                               field.keep_tail)) |
-                        fg(field.color));
-        lines.push_back(ftxui::text(" "));
+        if (field.wide) {
+            lines.push_back(ftxui::text(elide_text(field.label, detail_inner_width)) |
+                            fg(ftxui::Color::GrayDark));
+            lines.push_back(ftxui::text(elide_text(field.value, detail_inner_width,
+                                                   field.keep_tail)) |
+                            fg(field.color));
+            continue;
+        }
+        std::string label = field.label;
+        const int padding = label_width - ftxui::string_width(label);
+        if (padding > 0) {
+            label.append(static_cast<std::size_t>(padding), ' ');
+        }
+        lines.push_back(ftxui::hbox({
+            ftxui::text(std::move(label)) | fg(ftxui::Color::GrayDark),
+            ftxui::text(elide_text(field.value, detail_inner_width - label_width)) |
+                fg(field.color),
+        }));
+    }
+    const int rows = detail_preview_rows(fields, height);
+    if (preview.has_value() && rows > 0) {
+        lines.push_back(ftxui::separator());
+        lines.push_back(ftxui::text(tr("detail.preview")) | fg(ftxui::Color::Cyan) |
+                        ftxui::bold);
+        lines.push_back(preview_element(*preview, rows, detail_inner_width));
     }
     auto title = ftxui::text(" " + std::string(tr("detail.title")) + " ") | ftxui::bold;
     if (!theme().mono) {
@@ -1236,18 +1414,18 @@ public:
         std::optional<FileDetail> selected_detail;
         if (page_ == Page::list && rows != 0 && cursor_ < rows) {
             const auto& file = result_.files[cursor_];
-            FileDetail detail;
-            detail.path = root_ / file.relative_path;
-            detail.regular = true;
-            detail.size = file.allocated_bytes;
-            detail.modified = file.modified_seconds;
-            selected_detail = std::move(detail);
+            selected_detail = read_file_detail(root_ / file.relative_path,
+                                               file.allocated_bytes);
         }
-        const bool detail_visible = detail_pane_fits(width) && selected_detail.has_value();
+        const bool detail_visible = detail_pane_fits(width) && height >= 14 &&
+                                    selected_detail.has_value();
         auto list = flex_rows(std::move(row_elements));
         if (detail_visible) {
+            auto fields = detail_fields(*selected_detail);
+            preview_cache_.ensure(*selected_detail, detail_preview_rows(fields, capacity));
             lines.push_back(ftxui::hbox({std::move(list) | ftxui::flex,
-                                         detail_pane(detail_fields(*selected_detail), capacity)}));
+                                         detail_pane(std::move(fields), preview_cache_.preview,
+                                                     capacity)}));
         } else {
             lines.push_back(std::move(list));
         }
@@ -1583,6 +1761,7 @@ private:
     bool started_ = false;
     bool prompt_active_ = false;
     std::string prompt_text_;
+    PreviewCache preview_cache_;
     VimState vim_;
 };
 
@@ -1751,11 +1930,12 @@ public:
         }
 
         const bool detail_visible = page_ == Page::preview && detail_pane_fits(width) &&
-                                    selected_detail.has_value();
+                                    height >= 14 && selected_detail.has_value();
         auto list = flex_rows(std::move(row_elements));
         if (detail_visible) {
             lines.push_back(ftxui::hbox({std::move(list) | ftxui::flex,
-                                         detail_pane(detail_fields(*selected_detail, selected_rule), capacity)}));
+                                         detail_pane(detail_fields(*selected_detail, selected_rule),
+                                                     std::nullopt, capacity)}));
         } else {
             lines.push_back(std::move(list));
         }
@@ -3762,11 +3942,15 @@ public:
             const auto& entry = result_.entries[visible_[selection_]];
             selected_detail = read_file_detail(root_ / entry.name, entry.allocated_bytes);
         }
-        const bool detail_visible = detail_pane_fits(width) && selected_detail.has_value();
+        const bool detail_visible = detail_pane_fits(width) && height >= 14 &&
+                                    selected_detail.has_value();
         auto list = flex_rows(std::move(row_elements));
         if (detail_visible) {
+            auto fields = detail_fields(*selected_detail);
+            preview_cache_.ensure(*selected_detail, detail_preview_rows(fields, capacity));
             lines.push_back(ftxui::hbox({std::move(list) | ftxui::flex,
-                                         detail_pane(detail_fields(*selected_detail), capacity)}));
+                                         detail_pane(std::move(fields), preview_cache_.preview,
+                                                     capacity)}));
         } else {
             lines.push_back(std::move(list));
         }
@@ -4028,6 +4212,7 @@ private:
     ListSort sort_ = ListSort::size;
     std::string notice_;
     ScanJob job_;
+    PreviewCache preview_cache_;
     VimState vim_;
 };
 

@@ -22,7 +22,8 @@ add_library(preen_core
     src/cleanup_rules.cpp
     src/i18n.cpp
     src/trash.cpp
-    src/settings.cpp)
+    src/settings.cpp
+    src/file_preview.cpp)
 target_include_directories(preen_core PUBLIC include)
 target_compile_features(preen_core PUBLIC cxx_std_20)
 target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus SQLite::SQLite3)
@@ -30,6 +31,22 @@ target_compile_definitions(preen_core PRIVATE
     PREEN_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
     PREEN_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
 target_compile_options(preen_core PRIVATE -Wall -Wextra -Wpedantic)
+
+# Thumbnails in the TUI detail pane are optional so an offline or minimal
+# build still works; text previews never depend on an image library.
+option(PREEN_PREVIEW "Decode PNG/JPEG thumbnails for the TUI detail pane" ON)
+if(PREEN_PREVIEW)
+    find_package(PNG QUIET)
+    if(PNG_FOUND)
+        target_link_libraries(preen_core PRIVATE PNG::PNG)
+        target_compile_definitions(preen_core PUBLIC PREEN_HAVE_PNG=1)
+    endif()
+    find_package(JPEG QUIET)
+    if(JPEG_FOUND)
+        target_link_libraries(preen_core PRIVATE JPEG::JPEG)
+        target_compile_definitions(preen_core PUBLIC PREEN_HAVE_JPEG=1)
+    endif()
+endif()
 
 add_executable(preen-log-helper src/log_helper.cpp)
 target_link_libraries(preen-log-helper PRIVATE preen_core)
@@ -93,6 +110,9 @@ if(BUILD_TESTING)
         add_test(NAME large_files_${test_name} COMMAND large_files_test ${test_name})
         set_tests_properties(large_files_${test_name} PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     endforeach()
+    add_executable(file_preview_test tests/file_preview_test.cpp)
+    target_link_libraries(file_preview_test PRIVATE preen_core)
+    add_test(NAME file_preview COMMAND file_preview_test)
     add_executable(thumbnail_test tests/thumbnail_test.cpp)
     target_link_libraries(thumbnail_test PRIVATE preen_core)
     add_test(NAME thumbnail_cleanup COMMAND thumbnail_test)
@@ -166,7 +186,14 @@ if(BUILD_TESTING)
         add_test(NAME tui_frontend_cli COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_frontend_cli.py $<TARGET_FILE:preen>)
         if(PREEN_FTXUI)
-            foreach(ftxui_mode IN ITEMS colors default environment help help_zh help_prompt theme theme_cli filter_browse filter_cache settings_theme settings_language settings_frontend navigation detail_pane detail_narrow vim_motion cleanup yay_directory trash system_logs)
+            set(ftxui_modes colors default environment help help_zh help_prompt theme
+                theme_cli filter_browse filter_cache settings_theme settings_language
+                settings_frontend navigation detail_pane detail_narrow detail_preview
+                vim_motion cleanup yay_directory trash system_logs)
+            if(PNG_FOUND)
+                list(APPEND ftxui_modes detail_thumbnail)
+            endif()
+            foreach(ftxui_mode IN LISTS ftxui_modes)
                 add_test(NAME tui_ftxui_${ftxui_mode} COMMAND ${Python3_EXECUTABLE} -B
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_ftxui_smoke.py $<TARGET_FILE:preen> ${ftxui_mode})
             endforeach()

@@ -150,6 +150,59 @@ def detail_narrow(binary, root):
         os.close(master)
 
 
+def detail_preview(binary, root):
+    (root / "notes.txt").write_text("preview-marker-line\nsecond line\n")
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment()
+    )
+    try:
+        expect_output(master, b"preview-marker-line")
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
+def detail_thumbnail(binary, root):
+    import struct
+    import zlib
+
+    width = height = 32
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        for x in range(width):
+            raw += bytes((x * 8 % 256, y * 8 % 256, 128))
+
+    def chunk(tag, data):
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    png += chunk(b"IEND", b"")
+    (root / "pic.png").write_bytes(png)
+
+    master, process = open_terminal(
+        [binary, "--ui=ftxui", str(root)], base_environment()
+    )
+    try:
+        expect_all(master, [b"Details", b"Preview", b"\xe2\x96\x80"])
+        os.write(master, b"q")
+        assert process.wait(timeout=4) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+        os.close(master)
+
+
 def help_page(binary, root, language):
     (root / "root-file").write_bytes(b"x")
     environment = base_environment(PREEN_LANG=language)
@@ -729,6 +782,10 @@ def main():
             detail_pane(binary, root)
         elif mode == "detail_narrow":
             detail_narrow(binary, root)
+        elif mode == "detail_preview":
+            detail_preview(binary, root)
+        elif mode == "detail_thumbnail":
+            detail_thumbnail(binary, root)
         elif mode == "colors":
             colors(binary, root)
         elif mode == "default":

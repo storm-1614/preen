@@ -73,10 +73,15 @@ lists use a vim-style `/` filter bar at the bottom of the screen; `Esc` cancels
 the current filter. Directory, cache, and Pacman lists also support `n` / `N`
 match jumps and `s` sorting. Directory browsing, large-file results, and the
 application-cache preview show a **Details** side pane on terminals at least
-100 columns wide, with the selected item's path, type, allocated size,
-modification time, and matching cleanup rule; on narrower terminals the same
-information collapses to one line above the key hints. Press `?` or `F1` for
-the localized key help; inside a text prompt use `F1`.
+104 columns wide, with the selected item's path, type, allocated size,
+modification time, permissions, owner, symlink target, and matching cleanup
+rule. The pane also previews the selection: the first lines of a text file, or
+a PNG/JPEG thumbnail drawn with half-block characters (two vertical pixels per
+cell, luminance shading in the `mono` theme). Image decoding is optional at
+build time: configure with `-DPREEN_PREVIEW=OFF` to skip libpng/libjpeg and
+keep text previews. On narrower terminals the same information collapses to
+one line above the key hints. Press `?` or `F1` for the localized key help;
+inside a text prompt use `F1`.
 
 | Key | Action |
 | --- | --- |
@@ -193,6 +198,7 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [x] Add `/` filtering, `n` / `N` match jumps, and `s` sorting to the directory, application cache, and Pacman lists.
 - [x] Persist theme, language, default frontend, and enabled rules in XDG config; add a theme picker and an `auto` theme.
 - [x] Add a side detail pane with path, size, mtime, type, and matching rule metadata.
+- [ ] Add previews for more formats (WebP, GIF, PDF) and terminal image protocols (Kitty, Sixel), plus scrolling in long text previews.
 - [ ] Add per-item confirmation exclusions, report export, copy-path, free-space delta, and typed confirmation for large deletions.
 - [ ] Add ASCII icon and no-color modes, long-path elision or horizontal scrolling, and a compact small-terminal layout.
 - [ ] Add mouse support for click selection, wheel scrolling, double-click open, and confirmation actions.
