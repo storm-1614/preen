@@ -64,9 +64,13 @@ set(PREEN_DATA_DIR "${CMAKE_INSTALL_FULL_DATADIR}/preen" CACHE PATH
     "Installed runtime data directory containing rules/ and i18n/")
 target_compile_definitions(preen_core PRIVATE
     PREEN_RULES_DIR="${PREEN_DATA_DIR}/rules"
-    PREEN_I18N_DIR="${PREEN_DATA_DIR}/i18n"
-    PREEN_SOURCE_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
-    PREEN_SOURCE_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
+    PREEN_I18N_DIR="${PREEN_DATA_DIR}/i18n")
+option(PREEN_DEV_DATA "Prefer the checked-out rules/ and i18n/ in build-tree runs" ON)
+if(PREEN_DEV_DATA)
+    target_compile_definitions(preen_core PRIVATE
+        PREEN_SOURCE_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/rules"
+        PREEN_SOURCE_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
+endif()
 target_compile_definitions(preen_core PUBLIC
     PREEN_VERSION="${PROJECT_VERSION}"
     PREEN_GIT_REVISION="${PREEN_GIT_REVISION}")

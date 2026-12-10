@@ -45,8 +45,8 @@ sudo cmake --install build
 
 The build tree keeps reading the checked-out `rules/` and `i18n/` directories;
 an installed binary falls back to `PREEN_DATA_DIR`. Packagers should use
-`-DCMAKE_INSTALL_PREFIX=/usr -DPREEN_DATA_DIR=/usr/share/preen`, as the
-`packaging/arch/PKGBUILD` does.
+`-DCMAKE_INSTALL_PREFIX=/usr -DPREEN_DATA_DIR=/usr/share/preen
+-DPREEN_DEV_DATA=OFF`, as the `packaging/arch/PKGBUILD` does.
 
 Open a specific directory in the TUI, print a read-only allocation report in bytes, print the version, or switch to Simplified Chinese:
 
