@@ -83,7 +83,8 @@ timestamp_format = "%Y-%m-%dT%H:%M:%S%z"
 zh = "Pacman 日志"
 ```
 
-- `root` 必须是绝对且规范化的目录；内置规则固定使用 `/var/log`。特权助手只接受 `/var/log` 或其子目录。
+- 系统日志规则的 `root` 是绝对且规范化的目录。声明 `base = "config"` 后，`root` 是相对于 `$XDG_CONFIG_HOME`（默认 `~/.config`）的子目录，仅由当前用户直接清理自己拥有且可写的日志。特权助手只接受 `/var/log` 或其子目录下的系统日志规则。
+- `retention_days` 可选，指定 1 到 3650 天的固定保留期，省略时使用界面设置。Clipse 规则固定保留最近 3 天的 `clipse.log` 记录。
 - `files` 是相对 `root` 的 ECMAScript 正则数组，对相对路径做整串匹配；可以包含 `/` 以匹配子目录。目录 `journal` 和 `private` 不会被递归扫描。
 - `timestamp` 在每一行内搜索，必须恰好包含一个捕获组；捕获到的文本交给 `timestamp_format` 解析。时间戳可以出现在行首，也可以出现在行内，例如 Nginx 的 `[...]`。
 - `timestamp_format` 使用 `strptime` 指令，只接受 `%Y %y %m %d %e %H %M %S %a %b %B %z %F %T %R %%`。格式没有年份时，按当前年份解释；如果结果落在未来一天以上，就回退一年，以处理 12 月到 1 月的轮转。
@@ -104,7 +105,7 @@ zh = "Pacman 日志"
 | 应用与运行时 | Flatpak 仓库摘要与各应用 `cache`、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存、Telegram 音频缓存、DaVinci Resolve 缓存、WPS Office 缓存、Clash Verge/CC Switch 网页缓存。 |
 | AUR 助手 | Yay 和 Paru 的构建目录；保留 `PKGBUILD`，删除源码、工作树和安装包。 |
 | 特定软件 | QQ 和微信的聊天记录数据库、聊天媒体、缓存与日志；Telegram Desktop、Discord、Slack 的缓存与日志。 |
-| 日志文件 | `/var/log` 下的 Pacman、syslog/messages、认证、dpkg、fail2ban、Nginx/Apache 访问/错误和 CUPS 日志；按 `[` / `]` 选择的保留天数原地截断旧行。 |
+| 日志文件 | `/var/log` 下的 Pacman、syslog/messages、认证、dpkg、fail2ban、Nginx/Apache 访问/错误和 CUPS 日志，保留天数可按 `[` / `]` 调整。Clipse 日志固定保留 3 天。 |
 
 使用注意：
 

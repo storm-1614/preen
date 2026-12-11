@@ -62,7 +62,7 @@ struct LogCleanupReport {
 };
 
 // Scans the roots declared by log rules and computes how much of each file is
-// older than the policy cutoff. This is read-only.
+// older than the rule's fixed cutoff or the default policy cutoff. This is read-only.
 [[nodiscard]] LogPlan preview_logs(LogPolicy policy, std::time_t now = std::time(nullptr));
 [[nodiscard]] LogPlan preview_logs(const CleanupRules& rules, LogPolicy policy,
                                    std::time_t now = std::time(nullptr));
@@ -74,8 +74,8 @@ struct LogCleanupReport {
                                                   const LogFileRule& rule, unsigned days,
                                                   std::time_t now = std::time(nullptr));
 
-// Executes a confirmed plan. Writable files are truncated in-process; other
-// files are passed to the narrow privileged helper through `run`.
+// Executes a confirmed plan. Writable files are truncated in-process; only
+// system log rules can use the narrow privileged helper through `run`.
 [[nodiscard]] LogCleanupReport clean_logs(const LogPlan& confirmed,
                                           const LogRunner& run = {},
                                           std::time_t now = std::time(nullptr));

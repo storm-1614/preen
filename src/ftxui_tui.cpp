@@ -3673,14 +3673,14 @@ public:
         if (page_ == Page::confirmation) {
             lines.push_back(footer_line(
                 trf("log.confirm_summary", cleanable,
-                    preen::format_bytes(plan_.estimated_bytes), days()),
+                    preen::format_bytes(plan_.estimated_bytes)),
                 ftxui::Color::Yellow));
             lines.push_back(footer_line(tr("log.auth"), ftxui::Color::Yellow));
         } else {
             lines.push_back(footer_hint(tr("log.scope")));
             lines.push_back(cleanable == 0 ?
-                footer_line(trf("log.none_older", days()), ftxui::Color::Yellow) :
-                footer_hint(trf("log.files", cleanable, days(),
+                footer_line(tr("log.none_older"), ftxui::Color::Yellow) :
+                footer_hint(trf("log.files", cleanable,
                                 preen::format_bytes(plan_.estimated_bytes))));
         }
         lines.push_back(footer_line(tr("log.columns"), ftxui::Color::Cyan));
@@ -3695,8 +3695,11 @@ public:
             const auto& file = plan_.files[index];
             std::string line = preen::ui::time_column(file.modified_at) + "  " +
                                preen::ui::size_column(file.bytes) + "  " +
-                               preen::ui::size_column(file.reclaimable_bytes) + "  " +
-                               file.path.native();
+                               preen::ui::size_column(file.reclaimable_bytes) + "  ";
+            if (file.rule.retention_days) {
+                line += trf("log.fixed_retention", *file.rule.retention_days) + " ";
+            }
+            line += file.path.native();
             if (!file.error.empty()) {
                 line += "  (" + file.error + ")";
             }
@@ -3763,7 +3766,7 @@ public:
             change_retention(1);
         } else if (is_char(event, "d")) {
             if (cleanable_count() == 0) {
-                notice_ = trf("log.none_older", days());
+                notice_ = tr("log.none_older");
             } else {
                 page_ = Page::confirmation;
                 current_ = 0;

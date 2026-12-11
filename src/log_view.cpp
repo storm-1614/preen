@@ -163,13 +163,13 @@ bool show_log_cleanup(const LogRunner& runner) {
                                     format_bytes(plan.estimated_bytes)));
             if (page == Page::confirmation) {
                 draw_line(2, width, trf("log.confirm_summary", cleanable,
-                                        format_bytes(plan.estimated_bytes), days), true);
+                                        format_bytes(plan.estimated_bytes)), true);
                 draw_line(3, width, tr("log.auth"));
                 draw_line(4, width, tr("log.columns"));
             } else {
                 draw_line(2, width, tr("log.scope"));
-                draw_line(3, width, cleanable == 0 ? trf("log.none_older", days) :
-                                                     trf("log.files", cleanable, days,
+                draw_line(3, width, cleanable == 0 ? tr("log.none_older") :
+                                                     trf("log.files", cleanable,
                                                          format_bytes(plan.estimated_bytes)));
                 draw_line(4, width, tr("log.columns"));
             }
@@ -183,8 +183,11 @@ bool show_log_cleanup(const LogRunner& runner) {
                 const auto& file = plan.files[index];
                 std::string line = preen::ui::time_column(file.modified_at) + "  " +
                                    size_column(file.bytes) + "  " +
-                                   size_column(file.reclaimable_bytes) + "  " +
-                                   file.path.native();
+                                   size_column(file.reclaimable_bytes) + "  ";
+                if (file.rule.retention_days) {
+                    line += trf("log.fixed_retention", *file.rule.retention_days) + " ";
+                }
+                line += file.path.native();
                 if (!file.error.empty()) {
                     line += "  (" + file.error + ")";
                 }
@@ -262,7 +265,7 @@ bool show_log_cleanup(const LogRunner& runner) {
             change_retention(key == '[' ? -1 : 1);
         } else if (key == 'd') {
             if (cleanable_count(plan) == 0) {
-                notice = trf("log.none_older", days);
+                notice = tr("log.none_older");
             } else {
                 page = Page::confirmation;
                 current = 0;

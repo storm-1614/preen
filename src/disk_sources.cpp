@@ -3,6 +3,7 @@
 #include "preen/cache_cleanup.hpp"
 #include "preen/system_cache.hpp"
 #include "preen/i18n.hpp"
+#include "xdg_home.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -20,16 +21,6 @@ namespace preen {
 namespace {
 
 namespace fs = std::filesystem;
-
-fs::path xdg_home(const char* variable, const fs::path& fallback) {
-    if (const auto* value = std::getenv(variable); value != nullptr && fs::path(value).is_absolute()) {
-        return value;
-    }
-    if (const auto* home = std::getenv("HOME"); home != nullptr && fs::path(home).is_absolute()) {
-        return fs::path(home) / fallback;
-    }
-    return {};
-}
 
 std::string_view cache_location_label(CacheBase base) {
     switch (base) {

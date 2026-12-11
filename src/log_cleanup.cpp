@@ -22,8 +22,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr unsigned kMaximumDays = 3650;
-
 std::string error_message(int error) {
     return std::error_code(error, std::generic_category()).message();
 }
@@ -33,7 +31,7 @@ std::string first_line(std::string_view text) {
 }
 
 bool valid_days(unsigned days) {
-    return days != 0 && days <= kMaximumDays;
+    return days != 0 && days <= LogFileRule::max_retention_days;
 }
 
 bool compressed_log(const fs::path& path) {
@@ -200,8 +198,13 @@ Analysis analyze_fd(int fd, const LogFileRule& rule, unsigned days, std::time_t 
     }
     result.size = static_cast<std::uint64_t>(info.st_size);
     result.modified_at = info.st_mtime;
+    if (rule.user_config && info.st_uid != geteuid()) {
+        result.error = tr("log.user_owner");
+        return result;
+    }
 
-    const auto cutoff = now - static_cast<std::time_t>(days) * 24 * 60 * 60;
+    const auto retention = rule.retention_days.value_or(days);
+    const auto cutoff = now - static_cast<std::time_t>(retention) * 24 * 60 * 60;
     LineReader reader(fd);
     std::string line;
     std::uint64_t start = 0;
@@ -263,7 +266,7 @@ Analysis analyze_fd(int fd, const LogFileRule& rule, unsigned days, std::time_t 
 
 Analysis analyze_path(const fs::path& path, const LogFileRule& rule, unsigned days,
                       std::time_t now, int& fd) {
-    fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd == -1) {
         Analysis result;
         result.error = trf("log.open_failed", path.native(), error_message(errno));
@@ -340,6 +343,10 @@ bool log_file_matches_rule(const LogFileRule& rule, const fs::path& path, std::s
         error = tr("log.hardlink");
         return false;
     }
+    if (rule.user_config && info.st_uid != geteuid()) {
+        error = tr("log.user_owner");
+        return false;
+    }
 
     std::error_code fs_error;
     const auto canonical_root = fs::weakly_canonical(rule.root, fs_error);
@@ -377,7 +384,9 @@ LogPlan preview_logs(const CleanupRules& rules, LogPolicy policy, std::time_t no
 
     std::map<fs::path, std::vector<const LogFileRule*>> by_root;
     for (const auto& rule : rules.logs) {
-        by_root[rule.root].push_back(&rule);
+        if (!rule.root.empty()) {
+            by_root[rule.root].push_back(&rule);
+        }
     }
 
     std::map<fs::path, LogFile> found;
@@ -456,7 +465,10 @@ LogTruncateResult truncate_log_file(const fs::path& path, const LogFileRule& rul
         return result;
     }
 
-    int fd = open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (rule.user_config && !log_file_matches_rule(rule, path, result.error)) {
+        return result;
+    }
+    int fd = open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd == -1) {
         result.error = trf("log.open_failed", path.native(), error_message(errno));
         return result;
@@ -615,9 +627,10 @@ LogCleanupReport clean_logs(const LogPlan& confirmed, const LogRunner& run, std:
             continue;
         }
 
-        if (!run) {
+        if (file.rule.user_config || !run) {
             if (first_error.empty()) {
-                first_error = tr("log.auth_required");
+                first_error = file.rule.user_config ? trf("log.user_unwritable", file.path.native()) :
+                                                     tr("log.auth_required");
             }
             ++report.skipped_files;
             continue;

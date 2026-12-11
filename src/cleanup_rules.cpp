@@ -1,5 +1,6 @@
 #include "preen/cleanup_rules.hpp"
 #include "preen/i18n.hpp"
+#include "xdg_home.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -216,11 +217,29 @@ bool supported_timestamp_format(std::string_view format) {
 
 LogFileRule parse_log_rule(const toml::table& table, const fs::path& source) {
     check_keys(table, source, {"version", "type", "id", "label", "root", "files", "timestamp",
-                               "timestamp_format", "labels"});
+                               "timestamp_format", "labels", "base", "retention_days"});
     LogFileRule rule;
     rule.id = string_field(table, source, "id");
     rule.label = localized_label(table, source);
-    rule.root = parse_log_root(table, source);
+    if (const auto base = string_field(table, source, "base", true); !base.empty()) {
+        if (base != "config") {
+            invalid(source, tr("rules.log_base"));
+        }
+        rule.user_config = true;
+        const auto relative = relative_path(string_field(table, source, "root"), source, "root");
+        if (const auto config = xdg_home("XDG_CONFIG_HOME", ".config"); !config.empty()) {
+            rule.root = (config / relative).lexically_normal();
+        }
+    } else {
+        rule.root = parse_log_root(table, source);
+    }
+    if (const auto field = table["retention_days"]; field) {
+        const auto days = field.value_exact<std::int64_t>();
+        if (!days || *days < 1 || *days > LogFileRule::max_retention_days) {
+            invalid(source, trf("rules.log_retention", LogFileRule::max_retention_days));
+        }
+        rule.retention_days = static_cast<unsigned>(*days);
+    }
     rule.files = parse_log_files(table, source);
     rule.timestamp = checked_regex(string_field(table, source, "timestamp"), source, "timestamp");
     if (rule.timestamp.mark_count() != 1) {

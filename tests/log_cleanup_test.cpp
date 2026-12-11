@@ -293,6 +293,64 @@ void test_compressed_and_unmatched() {
             "compressed and unmatched files must not be candidates");
 }
 
+void test_user_config_retention() {
+    Fixture fixture;
+    const auto config = fixture.root / "config";
+    const auto clipse = config / "clipse";
+    const auto log = clipse / "clipse.log";
+    fs::create_directories(clipse);
+    require(setenv("XDG_CONFIG_HOME", config.c_str(), 1) == 0, "cannot set test config directory");
+    write_file(fixture.rules_dir / "clipse.toml", R"toml(version = 1
+type = "log_files"
+id = "log-clipse"
+label = "Clipse log"
+base = "config"
+root = "clipse"
+files = ['clipse\.log']
+timestamp = '^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) '
+timestamp_format = "%Y/%m/%d %H:%M:%S"
+retention_days = 3
+)toml");
+    const auto rules = fixture.rules();
+    const auto now = utc(2024, 6, 10);
+    const std::string old = "2024/06/06 23:59:59 old\n";
+    const std::string retained = "2024/06/07 00:00:00 at cutoff\n2024/06/09 00:00:00 recent\n";
+    const std::string other = "[2024-06-06T23:59:59+0000] default retention\n";
+    write_file(log, old + retained);
+    write_file(clipse / "other.log", old);
+    write_file(fixture.log, other);
+
+    for (const unsigned days : {1U, 30U}) {
+        const auto plan = preview_logs(rules, {days}, now);
+        require(plan.error.empty() && plan.files.size() == 2, "both log rules must match");
+        require(plan.files[0].path == log && plan.files[0].reclaimable_bytes == old.size(),
+                "user log must use 3 days regardless of default retention");
+        require(plan.files[1].path == fixture.log &&
+                    plan.files[1].reclaimable_bytes == (days == 1 ? other.size() : 0),
+                "the absolute-root log must still use default retention");
+        require(read_file(log) == old + retained, "preview must leave user log untouched");
+    }
+
+    const auto plan = preview_logs(rules, {30}, now);
+    if (geteuid() != 0) {
+        require(chmod(log.c_str(), 0444) == 0, "cannot make user log read-only");
+        const auto denied = clean_logs(plan, [](auto, bool) -> CommandOutput {
+            throw std::runtime_error("user log must never invoke privileged helper");
+        }, now);
+        require(denied.truncated_files == 0 && !denied.error.empty() &&
+                    read_file(log) == old + retained,
+                "unwritable user log must be skipped");
+        require(chmod(log.c_str(), 0644) == 0, "cannot make user log writable");
+    }
+    const auto report = clean_logs(plan, {}, now);
+    require(report.state == LogCleanupState::completed && report.truncated_files == 1 &&
+                report.removed_bytes == old.size(),
+            "confirmed cleanup must use the same fixed retention as the preview");
+    require(read_file(log) == retained && read_file(fixture.log) == other &&
+                read_file(clipse / "other.log") == old,
+            "cleanup must retain the cutoff entry, newer entries, and other files");
+}
+
 }  // namespace
 
 int main() {
@@ -309,6 +367,7 @@ int main() {
         test_helper_runner();
         test_path_safety();
         test_compressed_and_unmatched();
+        test_user_config_retention();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

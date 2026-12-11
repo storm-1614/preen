@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             std::cerr << trf("log.helper_unknown_rule", *rule_id) << '\n';
             return 1;
         }
-        if (!under_var_log(found->root)) {
+        if (found->user_config || !under_var_log(found->root)) {
             std::cerr << trf("log.helper_outside_root", found->root.native()) << '\n';
             return 1;
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <regex>
 #include <string>
 #include <vector>
@@ -44,6 +45,8 @@ struct CacheDirectoryRule {
 // with `timestamp_format`. Only a prefix of the file is ever removed, so the
 // file keeps its inode, permissions, and any leading non-timestamp header.
 struct LogFileRule {
+    static constexpr unsigned max_retention_days = 3650;
+
     std::string id;
     std::string label;
     std::filesystem::path root;
@@ -52,6 +55,8 @@ struct LogFileRule {
     std::string timestamp_format;
     bool yearless = false;
     bool has_zone = false;
+    bool user_config = false;
+    std::optional<unsigned> retention_days;
 };
 
 struct CleanupRules {
