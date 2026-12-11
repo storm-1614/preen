@@ -126,8 +126,23 @@ void test_location_discovery(const fs::path& root) {
     setenv("XDG_CONFIG_HOME", config.c_str(), 1);
     setenv("XDG_STATE_HOME", state.c_str(), 1);
 
+    const auto runner = [](auto, bool) { return preen::CommandOutput{0, ""}; };
+    const auto application_cache_rows = [&](const std::vector<preen::DiskSource>& sources) {
+        return std::ranges::count_if(sources, [](const auto& source) {
+            return source.category == preen::DiskCategory::application_cache;
+        });
+    };
+    const auto has_flatpak_source = [&](const std::vector<preen::DiskSource>& sources) {
+        return std::ranges::any_of(sources, [](const auto& source) {
+            return source.category == preen::DiskCategory::application_cache &&
+                   source.cache_base == preen::CacheBase::flatpak;
+        });
+    };
+
+    // Flatpak is optional: without ~/.var/app there must be no location, and
+    // no overview row that would show up as "not found".
     const auto locations = preen::discover_cache_locations();
-    require(locations.size() == 5, "expected cache, data, config, state and flatpak locations");
+    require(locations.size() == 4, "expected cache, data, config and state locations");
     const auto contains = [&](preen::CacheBase base, const fs::path& path) {
         return std::ranges::any_of(locations, [&](const auto& location) {
             return location.base == base && location.path == path;
@@ -137,20 +152,32 @@ void test_location_discovery(const fs::path& root) {
     require(contains(preen::CacheBase::data, data), "missing XDG data location");
     require(contains(preen::CacheBase::config, config), "missing XDG config location");
     require(contains(preen::CacheBase::state, state), "missing XDG state location");
-    require(contains(preen::CacheBase::flatpak, home / ".var/app"), "missing Flatpak location");
+    require(!contains(preen::CacheBase::flatpak, home / ".var/app"),
+            "a missing Flatpak root must not be listed");
 
-    const auto sources = preen::discover_disk_sources([](auto, bool) {
-        return preen::CommandOutput{0, ""};
-    });
+    const auto sources = preen::discover_disk_sources(runner);
     const auto system = std::ranges::find_if(sources, [](const auto& source) {
         return source.category == preen::DiskCategory::system_cache;
     });
     require(system != sources.end() && system->root == "/var/cache",
             "system cache row should point at /var/cache");
-    require(std::ranges::count_if(sources, [](const auto& source) {
-                return source.category == preen::DiskCategory::application_cache;
-            }) == 4,
+    require(application_cache_rows(sources) == 3,
             "bases without rules should not get an overview row");
+    require(!has_flatpak_source(sources), "a missing Flatpak root must not get an overview row");
+
+    // Once the Flatpak root exists it is discovered and listed again.
+    fs::create_directories(home / ".var/app");
+    const auto with_flatpak = preen::discover_cache_locations();
+    require(with_flatpak.size() == 5, "expected the Flatpak location once it exists");
+    require(std::ranges::any_of(with_flatpak, [&](const auto& location) {
+                return location.base == preen::CacheBase::flatpak &&
+                       location.path == home / ".var/app";
+            }),
+            "missing Flatpak location");
+    const auto sources_with_flatpak = preen::discover_disk_sources(runner);
+    require(application_cache_rows(sources_with_flatpak) == 4,
+            "the existing Flatpak root should get an overview row");
+    require(has_flatpak_source(sources_with_flatpak), "missing Flatpak overview row");
 }
 
 }  // namespace

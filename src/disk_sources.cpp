@@ -167,8 +167,15 @@ std::vector<CacheLocation> discover_cache_locations() {
     add(CacheBase::data, xdg_home("XDG_DATA_HOME", ".local/share"));
     add(CacheBase::config, xdg_home("XDG_CONFIG_HOME", ".config"));
     add(CacheBase::state, xdg_home("XDG_STATE_HOME", ".local/state"));
+    // Flatpak is optional. Only list its root when it exists, so a machine
+    // without Flatpak does not get a permanent "not found" row in the
+    // overview.
     if (const auto* home = std::getenv("HOME"); home != nullptr && fs::path(home).is_absolute()) {
-        add(CacheBase::flatpak, fs::path(home) / ".var/app");
+        const auto flatpak = fs::path(home) / ".var/app";
+        std::error_code error;
+        if (fs::is_directory(flatpak, error)) {
+            add(CacheBase::flatpak, flatpak);
+        }
     }
     return locations;
 }
