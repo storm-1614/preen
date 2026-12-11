@@ -4,7 +4,7 @@ id = "vscode-config-cache"
 label = "VS Code profile caches"
 base = "config"
 root = "Code"
-directories = ['CachedData', 'CachedProfilesData', 'CachedExtensionVSIXs', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Shared Dictionary/cache', 'Service Worker/ScriptCache']
+directories = ['Cache', 'CachedData', 'CachedProfilesData', 'CachedExtensionVSIXs', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Shared Dictionary/cache', 'Service Worker/ScriptCache']
 
 [labels]
 zh = "VS Code 配置目录缓存"
