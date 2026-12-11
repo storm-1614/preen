@@ -1,0 +1,18 @@
+version = 1
+id = "codex"
+name = "Codex"
+
+[labels]
+zh = "Codex"
+
+# Cache-only rule: ~/.codex/cache holds fetched catalogs, app/tool metadata and
+# TUI assets. Codex rebuilds it on demand, so no process guard is needed. The
+# release payloads under ~/.codex/packages and the session databases are not
+# cache and are deliberately left alone.
+[[targets]]
+kind = "cache"
+label = "Cache"
+paths = ["~/.codex/cache"]
+
+[targets.labels]
+zh = "缓存"

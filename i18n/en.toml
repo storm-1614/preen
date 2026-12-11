@@ -471,7 +471,7 @@
 "theme.save_failed" = "Could not save the theme to the config file"
 "help.action.theme_picker" = "Open the theme picker"
 "source.app_data" = "Specific software"
-"app.overview_hint" = "QQ/WeChat chat history and app caches"
+"app.overview_hint" = "Chat history and app caches"
 "app.title" = "Specific software cleanup"
 "app.subtitle" = "Close the application before cleaning. Chat history cannot be recovered."
 "app.scanning" = "Scanning application data…"

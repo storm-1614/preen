@@ -386,6 +386,22 @@ paths = ["~/.config/QQ", "~/.config/QQ/Cache"]
             "the broader directory should win");
 }
 
+void test_builtin_codex_rule(const fs::path& root) {
+    const auto home = root / "codex-home";
+    write_file(home / ".codex/cache/remote_plugin_catalog/catalog.json", 4096);
+
+    const auto targets = preen::scan_app_data(preen::default_app_rules(), home);
+    const auto codex = std::ranges::find_if(targets, [](const auto& target) {
+        return target.app_id == "codex" && target.kind == preen::AppDataKind::cache;
+    });
+    require(codex != targets.end(), "built-in rules should find the Codex cache");
+    require(codex->directories.size() == 1 &&
+                codex->directories.front() == fs::canonical(home / ".codex/cache"),
+            "Codex cache directory should be discovered");
+    require(codex->estimated_bytes > 0, "Codex cache size should be measured");
+    require(!codex->running, "the cache-only Codex rule should not declare a process guard");
+}
+
 void test_safety(const fs::path& root) {
     const auto home = root / "safety-home";
     write_file(home / "target/secret.txt", 4096);
@@ -498,6 +514,7 @@ int main() {
         test_file_trash(fixture.root);
         test_running_guard(fixture.root);
         test_nested_paths(fixture.root);
+        test_builtin_codex_rule(fixture.root);
         test_safety(fixture.root);
         return 0;
     } catch (const std::exception& error) {

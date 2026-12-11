@@ -470,7 +470,7 @@
 "theme.save_failed" = "无法将主题保存到配置文件"
 "help.action.theme_picker" = "打开主题选择页"
 "source.app_data" = "特定软件清理"
-"app.overview_hint" = "QQ/微信聊天记录和应用缓存"
+"app.overview_hint" = "聊天记录与应用缓存"
 "app.title" = "特定软件清理"
 "app.subtitle" = "清理前请先关闭软件。聊天记录删除后无法恢复。"
 "app.scanning" = "正在扫描软件数据……"
