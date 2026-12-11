@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(preen VERSION 0.6.5 LANGUAGES CXX)
+project(preen VERSION 0.6.6 LANGUAGES CXX)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,27 +36,27 @@ find_package(tomlplusplus CONFIG REQUIRED)
 find_package(SQLite3 REQUIRED)
 
 add_library(preen_core
-    src/scan.cpp
-    src/large_files.cpp
-    src/cache_cleanup.cpp
-    src/app_cleanup.cpp
-    src/pacman_cleanup.cpp
-    src/apt.cpp
-    src/package_manager.cpp
-    src/installed_packages.cpp
-    src/journal_cleanup.cpp
-    src/log_cleanup.cpp
-    src/clipse_images.cpp
-    src/system_cache.cpp
-    src/process.cpp
-    src/byte_size.cpp
-    src/disk_sources.cpp
-    src/cleanup_rules.cpp
-    src/i18n.cpp
-    src/about.cpp
-    src/trash.cpp
-    src/settings.cpp
-    src/file_preview.cpp)
+    src/core/scan.cpp
+    src/core/large_files.cpp
+    src/core/cache_cleanup.cpp
+    src/core/app_cleanup.cpp
+    src/core/pacman_cleanup.cpp
+    src/core/apt.cpp
+    src/core/package_manager.cpp
+    src/core/installed_packages.cpp
+    src/core/journal_cleanup.cpp
+    src/core/log_cleanup.cpp
+    src/core/clipse_images.cpp
+    src/core/system_cache.cpp
+    src/core/process.cpp
+    src/core/byte_size.cpp
+    src/core/disk_sources.cpp
+    src/core/cleanup_rules.cpp
+    src/core/i18n.cpp
+    src/core/about.cpp
+    src/core/trash.cpp
+    src/core/settings.cpp
+    src/core/file_preview.cpp)
 target_include_directories(preen_core PUBLIC include)
 target_compile_features(preen_core PUBLIC cxx_std_20)
 target_link_libraries(preen_core PRIVATE tomlplusplus::tomlplusplus SQLite::SQLite3)
@@ -95,17 +95,17 @@ if(PREEN_PREVIEW)
     endif()
 endif()
 
-add_executable(preen-log-helper src/log_helper.cpp)
+add_executable(preen-log-helper src/privilege/log_helper.cpp)
 target_link_libraries(preen-log-helper PRIVATE preen_core)
 target_compile_options(preen-log-helper PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(preen-system-cache-helper src/system_cache_helper.cpp)
+add_executable(preen-system-cache-helper src/privilege/system_cache_helper.cpp)
 target_link_libraries(preen-system-cache-helper PRIVATE preen_core)
 target_compile_options(preen-system-cache-helper PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(preen_core PRIVATE
     PREEN_SYSTEM_CACHE_HELPER="${CMAKE_INSTALL_FULL_LIBDIR}/preen/preen-system-cache-helper")
 
-add_executable(preen-scan src/main.cpp)
+add_executable(preen-scan src/cli/main.cpp)
 target_link_libraries(preen-scan PRIVATE preen_core)
 target_compile_options(preen-scan PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -114,7 +114,19 @@ pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
 find_package(Threads REQUIRED)
 option(PREEN_FTXUI "Build the FTXUI frontend" ON)
 
-add_executable(preen src/tui.cpp src/ncurses_tui.cpp src/cache_cleanup_view.cpp src/pacman_view.cpp src/apt_cache_view.cpp src/installed_software_view.cpp src/journal_view.cpp src/log_view.cpp src/large_files_view.cpp src/overview_view.cpp src/trash_view.cpp src/system_cache_view.cpp)
+add_executable(preen
+    src/tui/tui.cpp
+    src/tui/ncurses_tui.cpp
+    src/tui/cache_cleanup_view.cpp
+    src/tui/pacman_view.cpp
+    src/tui/apt_cache_view.cpp
+    src/tui/installed_software_view.cpp
+    src/tui/journal_view.cpp
+    src/tui/log_view.cpp
+    src/tui/large_files_view.cpp
+    src/tui/overview_view.cpp
+    src/tui/trash_view.cpp
+    src/tui/system_cache_view.cpp)
 target_link_libraries(preen PRIVATE preen_core PkgConfig::NCURSESW Threads::Threads)
 target_compile_options(preen PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -135,7 +147,7 @@ if(PREEN_FTXUI)
             GIT_PROGRESS TRUE)
         FetchContent_MakeAvailable(ftxui)
     endif()
-    target_sources(preen PRIVATE src/ftxui_tui.cpp)
+    target_sources(preen PRIVATE src/tui/ftxui_tui.cpp)
     target_link_libraries(preen PRIVATE ftxui::screen ftxui::dom ftxui::component)
     target_compile_definitions(preen PRIVATE PREEN_HAVE_FTXUI=1)
 endif()
@@ -221,27 +233,27 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/trash_smoke.py $<TARGET_FILE:preen>)
         add_test(NAME tui_trash_locations_ncurses COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/trash_locations_smoke.py $<TARGET_FILE:preen> ncurses)
-        add_executable(pacman_view_test tests/pacman_view_test.cpp src/pacman_view.cpp)
-        target_include_directories(pacman_view_test PRIVATE src)
+        add_executable(pacman_view_test tests/pacman_view_test.cpp src/tui/pacman_view.cpp)
+        target_include_directories(pacman_view_test PRIVATE src/tui)
         target_link_libraries(pacman_view_test PRIVATE preen_core PkgConfig::NCURSESW)
         add_test(NAME pacman_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test>)
         add_test(NAME pacman_terminal_authorization_english COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/pacman_auth_smoke.py $<TARGET_FILE:pacman_view_test> english)
         add_executable(installed_software_view_test tests/installed_software_view_test.cpp
-            src/installed_software_view.cpp)
-        target_include_directories(installed_software_view_test PRIVATE src)
+            src/tui/installed_software_view.cpp)
+        target_include_directories(installed_software_view_test PRIVATE src/tui)
         target_link_libraries(installed_software_view_test PRIVATE preen_core PkgConfig::NCURSESW)
         add_test(NAME installed_software_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_software_auth_smoke.py
             $<TARGET_FILE:installed_software_view_test>)
-        add_executable(journal_view_test tests/journal_view_test.cpp src/journal_view.cpp)
-        target_include_directories(journal_view_test PRIVATE src)
+        add_executable(journal_view_test tests/journal_view_test.cpp src/tui/journal_view.cpp)
+        target_include_directories(journal_view_test PRIVATE src/tui)
         target_link_libraries(journal_view_test PRIVATE preen_core PkgConfig::NCURSESW)
         add_test(NAME journal_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/journal_auth_smoke.py $<TARGET_FILE:journal_view_test>)
-        add_executable(log_view_test tests/log_view_test.cpp src/log_view.cpp src/journal_view.cpp)
-        target_include_directories(log_view_test PRIVATE src)
+        add_executable(log_view_test tests/log_view_test.cpp src/tui/log_view.cpp src/tui/journal_view.cpp)
+        target_include_directories(log_view_test PRIVATE src/tui)
         target_link_libraries(log_view_test PRIVATE preen_core PkgConfig::NCURSESW)
         add_test(NAME log_terminal_authorization COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/log_auth_smoke.py $<TARGET_FILE:log_view_test>)

@@ -56,7 +56,12 @@ flowchart LR
 
 ### 目标代码布局
 
-现有 `src/scan.cpp`、`src/cache_cleanup.cpp`、`src/pacman_cleanup.cpp` 与 `include/preen/` 是迁移起点。后续新模块按用途增加 `src/app/`、`src/gui/`、`src/privilege/`，现有终端模块可在功能稳定后归入 `src/tui/`。界面文案、规则和夹具分别留在 `i18n/`、`rules/`、`tests/`。Python 用于伪终端、打包和集成测试，发布的应用与助手使用 C++。
+- `include/preen/` 提供核心接口，供终端前端、只读命令、特权助手和测试引用。
+- `src/core/` 存放 `preen_core` 的实现及内部头文件，包括扫描、清理、规则和共享功能。
+- `src/tui/` 存放终端入口、FTXUI 和 ncurses 前端、页面及内部头文件。
+- `src/cli/` 存放 `preen-scan` 的入口，`src/privilege/` 存放日志和系统缓存特权助手的入口。
+
+后续应用层和桌面前端可分别放入 `src/app/` 和 `src/gui/`。界面文案、规则和测试分别位于 `i18n/`、`rules/` 和 `tests/`。Python 用于伪终端、打包和集成测试，发布的应用与助手使用 C++。
 
 ## 3. 数据契约和任务生命周期
 
