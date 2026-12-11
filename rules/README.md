@@ -84,7 +84,8 @@ zh = "Pacman 日志"
 ```
 
 - 系统日志规则的 `root` 是绝对且规范化的目录。声明 `base = "config"` 后，`root` 是相对于 `$XDG_CONFIG_HOME`（默认 `~/.config`）的子目录，仅由当前用户直接清理自己拥有且可写的日志。特权助手只接受 `/var/log` 或其子目录下的系统日志规则。
-- `retention_days` 可选，指定 1 到 3650 天的固定保留期，省略时使用界面设置。Clipse 规则固定保留最近 3 天的 `clipse.log` 记录。
+- `retention_days` 可选，指定 1 到 3650 天的固定保留期，省略时使用界面设置。Clipse 规则固定保留最近 3 天的 `clipse.log` 记录。在「应用配置缓存」中进入 `clipse` 文件夹后按 `c` 预览。
+- Clipse 规则的 `clipse_orphan_images` 还会匹配默认 `tmp_files` 中超过保留期限、且未被 `clipboard_history.json` 引用的图片。确认时会重新读取历史。图片清理要求 Clipse 及其后台监听已退出。
 - `files` 是相对 `root` 的 ECMAScript 正则数组，对相对路径做整串匹配；可以包含 `/` 以匹配子目录。目录 `journal` 和 `private` 不会被递归扫描。
 - `timestamp` 在每一行内搜索，必须恰好包含一个捕获组；捕获到的文本交给 `timestamp_format` 解析。时间戳可以出现在行首，也可以出现在行内，例如 Nginx 的 `[...]`。
 - `timestamp_format` 使用 `strptime` 指令，只接受 `%Y %y %m %d %e %H %M %S %a %b %B %z %F %T %R %%`。格式没有年份时，按当前年份解释；如果结果落在未来一天以上，就回退一年，以处理 12 月到 1 月的轮转。
@@ -104,7 +105,7 @@ zh = "Pacman 日志"
 | 桌面与图形 | Fontconfig、GStreamer 注册表、Mesa 着色器缓存、Blender 着色器与资产索引、Kdenlive 代理与缩略图、GIMP、VLC 封面、mpv 编译着色器。 |
 | 应用与运行时 | Flatpak 仓库摘要与各应用 `cache`、Wine Mono/Gecko 安装包、Neovim `luac`、Spotify 浏览器缓存和音频缓存、Telegram 音频缓存、DaVinci Resolve 缓存、WPS Office 缓存、Clash Verge/CC Switch 网页缓存。 |
 | AUR 助手 | Yay 和 Paru 的构建目录；保留 `PKGBUILD`，删除源码、工作树和安装包。 |
-| 特定软件 | QQ 和微信的聊天记录数据库、聊天媒体、缓存与日志；Telegram Desktop、Discord、Slack 的缓存与日志。 |
+| 特定软件 | QQ 和微信的聊天记录数据库、聊天媒体、缓存与日志；Telegram Desktop、Discord、Slack 的缓存与日志；Codex 的插件目录与元数据缓存 `~/.codex/cache`。 |
 | 日志文件 | `/var/log` 下的 Pacman、syslog/messages、认证、dpkg、fail2ban、Nginx/Apache 访问/错误和 CUPS 日志，保留天数可按 `[` / `]` 调整。Clipse 日志固定保留 3 天。 |
 
 使用注意：
@@ -150,12 +151,13 @@ paths = ["~/.config/QQ/nt_qq_*/nt_data/Pic"]
 - 发现时会规范化路径，跳过家目录本身、`Documents`、`.config`、`.local`、`.cache` 等受保护根目录，以及互相嵌套的重复路径。只接受当前用户拥有、可安全遍历的目录。
 - 每个目录在预览时记录目录树快照；执行前重新测量，目录身份或内容变化时跳过并报告。删除不跟随符号链接，也不跨设备。
 - 内置规则覆盖 QQ 和微信的原生 Linux 数据，包括常见 Flatpak 路径；QQ 的 `nt_db`、聊天图片/视频/语音/文件、缓存和日志分别列出。
+- Codex 规则只覆盖 `~/.codex/cache`（插件目录、应用元数据和 TUI 资源缓存），不包含 `~/.codex/packages` 中的版本安装目录、会话数据库或 `~/.codex/.tmp` 临时同步数据。
 - 在特定软件页按 `l` 或 Enter 打开按时间查看文件：文件按修改时间从新到旧排列，并标记为 7 天内、7–30 天、1–6 个月、半年前四档。`[` / `]` 切换时间段，`s` 切换排序，`/` 按路径筛选；文本和 PNG/JPEG 可在详情栏预览。勾选的文件移入回收站，数据库、WAL 和会话文件不能单独勾选。
 - QQ 和微信的消息数据库已加密，只能读取文件修改时间，不能读取消息正文。要清理聊天记录，请在应用清理页选择聊天记录行整体删除，或在软件内导出聊天记录后把明文文件放入应用数据目录再预览。
 
 使用注意：
 
-- 清理前关闭 QQ、微信等应用。应用运行时数据库可能仍在写入，清理会被拒绝。
+- 清理前关闭 QQ、微信等应用。应用运行时数据库可能仍在写入，清理会被拒绝。Codex 规则只清理可重建的缓存且不声明进程，因此 Codex 运行中也可以清理。
 - 删除聊天记录数据库会丢失本机聊天历史；删除聊天媒体会丢失本机图片、视频、语音和接收文件。服务器上的消息不受影响，但本机无法恢复已删除内容。
 - 清理登录配置（例如 `auth`、`global`、`Partitions`）不在内置规则内，避免退出登录或破坏会话。
 - 应用更新后目录名可能变化。若发现新的数据位置，在对应应用的 TOML 中增加 `paths`，重启后生效。

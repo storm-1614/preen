@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -897,6 +898,58 @@ def app_cleanup(binary, root):
         os.close(master)
 
 
+def clipse_images(binary, root):
+    source = Path(__file__).resolve().parent.parent
+    rules = root / "rules"
+    rules.mkdir()
+    for name in ("pacman.toml", "log-clipse.toml"):
+        shutil.copyfile(source / "rules" / name, rules / name)
+    for frontend in ("ftxui", "ncurses"):
+        home = root / frontend
+        config = home / ".config"
+        clipse = config / "clipse"
+        images = clipse / "tmp_files"
+        images.mkdir(parents=True)
+        (clipse / "config.json").write_text("{}\n")
+        (clipse / "clipboard_history.json").write_text(
+            '{"clipboardHistory":[{"filePath":"tmp_files/linked.png"}]}\n'
+        )
+        age = time.time() - 4 * 86400
+        for name in ("linked.png", "orphan.png"):
+            image = images / name
+            image.write_bytes(b"image fixture")
+            os.utime(image, (age, age))
+        stamp = time.strftime("%Y/%m/%d %H:%M:%S", time.localtime(age))
+        (clipse / "clipse.log").write_text(f"{stamp} old log\n")
+        mounts = home / "mounts"
+        mounts.touch()
+        environment = base_environment(
+            HOME=str(home), XDG_CONFIG_HOME=str(config), XDG_CACHE_HOME=str(home / ".cache"),
+            XDG_DATA_HOME=str(home / "data"), PREEN_MOUNTS_FILE=str(mounts),
+            PREEN_CONFIG=str(home / "preen.toml"), PREEN_RULES_DIR=str(rules),
+        )
+        master, process = open_terminal([binary, f"--ui={frontend}"], environment, columns=150)
+        try:
+            expect_output(master, b"Application config caches")
+            os.write(master, b"\r")
+            expect_output(master, b"Space select marked item")
+            os.write(master, b"\r")
+            expect_output(master, b"c Preview log cleanup for this folder")
+            os.write(master, b"c")
+            expect_all(master, [b"File or folder", b"clipse.log", b"tmp_files/",
+                                b"1 unreferenced images eligible for cleanup"])
+            os.write(master, b"jd")
+            expect_output(master, b"Clean old entries in 1 logs and remove 1 old images")
+            assert (images / "orphan.png").exists()
+            os.write(master, b"qq")
+            assert process.wait(timeout=4) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+
+
 def main():
     binary = sys.argv[1]
     mode = sys.argv[2]
@@ -957,6 +1010,8 @@ def main():
             system_logs(binary, root)
         elif mode == "app_cleanup":
             app_cleanup(binary, root)
+        elif mode == "clipse_images":
+            clipse_images(binary, root)
         else:
             raise SystemExit(f"unknown mode {mode}")
 

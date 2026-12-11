@@ -1,6 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(preen VERSION 0.6.0 LANGUAGES CXX)
-set(PREEN_RELEASE_SUFFIX "-preview")
+project(preen VERSION 0.6.3 LANGUAGES CXX)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +46,7 @@ add_library(preen_core
     src/installed_packages.cpp
     src/journal_cleanup.cpp
     src/log_cleanup.cpp
+    src/clipse_images.cpp
     src/system_cache.cpp
     src/process.cpp
     src/byte_size.cpp
@@ -75,7 +75,7 @@ if(PREEN_DEV_DATA)
         PREEN_SOURCE_I18N_DIR="${CMAKE_CURRENT_SOURCE_DIR}/i18n")
 endif()
 target_compile_definitions(preen_core PUBLIC
-    PREEN_VERSION="${PROJECT_VERSION}${PREEN_RELEASE_SUFFIX}"
+    PREEN_VERSION="${PROJECT_VERSION}"
     PREEN_GIT_REVISION="${PREEN_GIT_REVISION}")
 target_compile_options(preen_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -275,7 +275,8 @@ if(BUILD_TESTING)
             set(ftxui_modes colors default environment help help_zh about about_zh
                 help_prompt theme theme_cli filter_browse filter_cache settings_theme
                 settings_language settings_frontend navigation detail_pane detail_narrow
-                detail_preview vim_motion cleanup yay_directory trash system_logs app_cleanup)
+                detail_preview vim_motion cleanup yay_directory trash system_logs app_cleanup
+                clipse_images)
             if(PNG_FOUND)
                 list(APPEND ftxui_modes detail_thumbnail)
             endif()

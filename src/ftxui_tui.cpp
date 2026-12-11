@@ -14,6 +14,7 @@
 #include "preen/trash.hpp"
 #include "preen/system_cache.hpp"
 #include "cleanup_rows.hpp"
+#include "log_rows.hpp"
 #include "pacman_groups.hpp"
 #include "trash_filter.hpp"
 #include "tui_run.hpp"
@@ -3610,9 +3611,9 @@ private:
 class LogCleanupScreen final : public Screen {
 public:
     LogCleanupScreen(ftxui::ScreenInteractive& screen, fs::path focus = {},
-                     LogRunner runner = run_log_command)
+                     LogRunner runner = run_log_command, fs::path config_folder = {})
         : screen_(screen), focus_(std::move(focus)), runner_(std::move(runner)),
-          plan_(preview_logs({days()})) {
+          config_folder_(std::move(config_folder)), plan_(preview_logs({days(), config_folder_})) {
         if (focus_.empty()) {
             return;
         }
@@ -3637,9 +3638,10 @@ public:
         }
 
         std::vector<Element> lines;
-        lines.push_back(header_bar(trf("log.title", days())));
+        lines.push_back(header_bar(plan_.adjustable_retention ? trf("log.title", days()) :
+                                   trf("log.folder_title", config_folder_.native())));
         if (page_ == Page::report) {
-            if (report_->state == LogCleanupState::failed) {
+            if (report_->state == LogCleanupState::failed && report_->removed_bytes == 0) {
                 lines.push_back(footer_notice(trf("log.error", report_->error)));
             } else {
                 lines.push_back(footer_line(
@@ -3667,23 +3669,29 @@ public:
 
         const auto cleanable = static_cast<std::size_t>(std::ranges::count_if(
             plan_.files, [](const auto& file) { return file.reclaimable_bytes != 0; }));
-        lines.push_back(footer_hint(trf("log.summary", plan_.files.size(),
+        const auto targets = cleanable + plan_.image_count();
+        const auto scope = tr(plan_.clipse_images ? "log.clipboard_scope" : "log.scope");
+        lines.push_back(footer_hint(trf("log.summary", plan_.files.size() + plan_.image_count(),
                                         preen::format_bytes(plan_.total_bytes),
                                         preen::format_bytes(plan_.estimated_bytes))));
         if (page_ == Page::confirmation) {
-            lines.push_back(footer_line(
-                trf("log.confirm_summary", cleanable,
-                    preen::format_bytes(plan_.estimated_bytes)),
-                ftxui::Color::Yellow));
-            lines.push_back(footer_line(tr("log.auth"), ftxui::Color::Yellow));
+            const auto bytes = preen::format_bytes(plan_.estimated_bytes);
+            const auto summary = plan_.image_count() != 0 ?
+                trf("log.mixed_confirm", cleanable, plan_.image_count(), bytes) :
+                trf("log.confirm_summary", cleanable, bytes);
+            lines.push_back(footer_line(summary, ftxui::Color::Yellow));
+            lines.push_back(footer_line(config_folder_.empty() ? tr("log.auth") : scope,
+                                        ftxui::Color::Yellow));
         } else {
-            lines.push_back(footer_hint(tr("log.scope")));
-            lines.push_back(cleanable == 0 ?
-                footer_line(tr("log.none_older"), ftxui::Color::Yellow) :
-                footer_hint(trf("log.files", cleanable,
+            lines.push_back(footer_hint(scope));
+            lines.push_back(targets == 0 ?
+                footer_line(tr(plan_.adjustable_retention ? "log.none_older" : "log.nothing"),
+                            ftxui::Color::Yellow) :
+                footer_hint(trf("log.files", targets,
                                 preen::format_bytes(plan_.estimated_bytes))));
         }
-        lines.push_back(footer_line(tr("log.columns"), ftxui::Color::Cyan));
+        lines.push_back(footer_line(tr(plan_.clipse_images ? "log.folder_columns" : "log.columns"),
+                                    ftxui::Color::Cyan));
 
         const int reserved = page_ == Page::confirmation ? 7 : 8;
         const auto capacity = page_capacity(height, reserved);
@@ -3691,28 +3699,17 @@ public:
         const auto first = visible != 0 && current_ >= visible ? current_ + 1 - visible : 0;
         std::vector<Element> rows;
         for (std::size_t index = first;
-             index < plan_.files.size() && index - first < visible; ++index) {
-            const auto& file = plan_.files[index];
-            std::string line = preen::ui::time_column(file.modified_at) + "  " +
-                               preen::ui::size_column(file.bytes) + "  " +
-                               preen::ui::size_column(file.reclaimable_bytes) + "  ";
-            if (file.rule.retention_days) {
-                line += trf("log.fixed_retention", *file.rule.retention_days) + " ";
-            }
-            line += file.path.native();
-            if (!file.error.empty()) {
-                line += "  (" + file.error + ")";
-            }
-            rows.push_back(text_row(std::move(line), index == current_,
-                                    file.error.empty() ? ftxui::Color::White :
-                                                         ftxui::Color::RedLight));
+             index < ui::log_row_count(plan_) && index - first < visible; ++index) {
+            auto row = ui::log_row(plan_, index);
+            rows.push_back(text_row(std::move(row.text), index == current_,
+                                    row.error ? ftxui::Color::RedLight : ftxui::Color::White));
         }
         lines.push_back(flex_rows(std::move(rows)));
         if (page_ == Page::confirmation) {
             lines.push_back(action_bar(tr("log.confirm_keys"), width));
         } else {
             lines.push_back(!notice_.empty() ? footer_notice(notice_) :
-                                              footer_hint(tr("log.keys")));
+                footer_hint(tr(plan_.adjustable_retention ? "log.keys" : "log.fixed_keys")));
             lines.push_back(footer_line(tr("log.back")));
         }
         return ftxui::vbox(std::move(lines));
@@ -3744,7 +3741,7 @@ public:
             }
             auto motion = vim_.feed(event);
             if (motion.handled && motion.kind != VimState::Kind::none) {
-                apply_motion(current_, static_cast<int>(plan_.files.size()),
+                apply_motion(current_, static_cast<int>(ui::log_row_count(plan_)),
                              page_capacity(view_size(screen_).height, 7), motion);
             }
             return {};
@@ -3755,7 +3752,7 @@ public:
         auto motion = vim_.feed(event);
         if (motion.handled) {
             if (motion.kind != VimState::Kind::none) {
-                apply_motion(current_, static_cast<int>(plan_.files.size()),
+                apply_motion(current_, static_cast<int>(ui::log_row_count(plan_)),
                              page_capacity(view_size(screen_).height, 8), motion);
             }
             return {};
@@ -3766,7 +3763,7 @@ public:
             change_retention(1);
         } else if (is_char(event, "d")) {
             if (cleanable_count() == 0) {
-                notice_ = tr("log.none_older");
+                notice_ = tr(plan_.adjustable_retention ? "log.none_older" : "log.nothing");
             } else {
                 page_ = Page::confirmation;
                 current_ = 0;
@@ -3794,7 +3791,7 @@ private:
     }
 
     [[nodiscard]] std::size_t cleanable_count() const {
-        return static_cast<std::size_t>(std::ranges::count_if(
+        return plan_.image_count() + static_cast<std::size_t>(std::ranges::count_if(
             plan_.files, [](const auto& file) { return file.reclaimable_bytes != 0; }));
     }
 
@@ -3805,6 +3802,9 @@ private:
     }
 
     void change_retention(int delta) {
+        if (!plan_.adjustable_retention) {
+            return;
+        }
         const auto index = retention_index(days());
         const auto target = delta < 0 ?
             (index == 0 ? index : index - 1) :
@@ -3813,7 +3813,7 @@ private:
             return;
         }
         retention_index_ = target;
-        plan_ = preview_logs({days()});
+        plan_ = preview_logs({days(), config_folder_});
         current_ = 0;
         page_ = Page::policy;
         notice_.clear();
@@ -3845,6 +3845,7 @@ private:
     ftxui::ScreenInteractive& screen_;
     fs::path focus_;
     LogRunner runner_;
+    fs::path config_folder_;
     // Declared before plan_: its initializer calls days().
     std::size_t retention_index_ = 4;
     LogPlan plan_;
@@ -4015,7 +4016,7 @@ public:
 
         std::string hint;
         if (sources_[source_].category == DiskCategory::application_cache) {
-            hint = tr("scan.cache_hint");
+            hint = tr(can_clean_config_logs() ? "scan.config_log_hint" : "scan.cache_hint");
         } else if (sources_[source_].category == DiskCategory::trash) {
             hint = tr("trash.open_hint");
         } else if (sources_[source_].category == DiskCategory::package_cache) {
@@ -4227,9 +4228,19 @@ private:
                    fs::path{};
     }
 
+    [[nodiscard]] bool can_clean_config_logs() const {
+        const auto& source = sources_[source_];
+        return source.category == DiskCategory::application_cache &&
+               source.cache_base == CacheBase::config && has_config_log_rules(root_);
+    }
+
     Transition open_cleanup(bool select_entry) {
         const auto& source = sources_[source_];
         if (source.category == DiskCategory::application_cache) {
+            if (!select_entry && can_clean_config_logs()) {
+                return Transition::push(std::make_unique<LogCleanupScreen>(
+                    screen_, fs::path{}, run_log_command, root_));
+            }
             fs::path focus;
             if (!issues_visible_ && !visible_.empty()) {
                 focus = cleanup_path(result_.entries[visible_[selection_]].name);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "preen/cache_cleanup.hpp"
 #include "preen/cleanup_rules.hpp"
 #include "preen/command.hpp"
 
@@ -18,6 +19,7 @@ using LogRunner = std::function<CommandOutput(std::span<const std::string> argum
 
 struct LogPolicy {
     unsigned days = 30;
+    std::filesystem::path config_folder = {};
     bool operator==(const LogPolicy&) const = default;
 };
 
@@ -33,12 +35,26 @@ struct LogFile {
     std::string error;
 };
 
+struct ClipseImagePlan {
+    FileCleanupPlan files;
+    std::vector<std::size_t> eligible;
+    std::uint64_t bytes = 0;
+    unsigned retention_days = 0;
+    std::string error;
+};
+
 struct LogPlan {
     LogPolicy policy;
     std::vector<LogFile> files;
     std::uint64_t total_bytes = 0;
     std::uint64_t estimated_bytes = 0;
     std::string error;
+    bool adjustable_retention = true;
+    std::optional<ClipseImagePlan> clipse_images;
+
+    [[nodiscard]] std::size_t image_count() const noexcept {
+        return clipse_images ? clipse_images->eligible.size() : 0;
+    }
 };
 
 struct LogTruncateResult {
@@ -57,12 +73,13 @@ struct LogCleanupReport {
     std::uint64_t after_bytes = 0;
     std::uint64_t removed_bytes = 0;
     std::size_t truncated_files = 0;
+    std::size_t removed_images = 0;
     std::size_t skipped_files = 0;
     std::string error;
 };
 
-// Scans the roots declared by log rules and computes how much of each file is
-// older than the rule's fixed cutoff or the default policy cutoff. This is read-only.
+// Previews system logs, or only the rules rooted in policy.config_folder when set.
+[[nodiscard]] bool has_config_log_rules(const std::filesystem::path& folder);
 [[nodiscard]] LogPlan preview_logs(LogPolicy policy, std::time_t now = std::time(nullptr));
 [[nodiscard]] LogPlan preview_logs(const CleanupRules& rules, LogPolicy policy,
                                    std::time_t now = std::time(nullptr));

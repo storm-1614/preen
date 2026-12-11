@@ -191,9 +191,12 @@ std::vector<DiskSource> discover_disk_sources(const PackageCommandRunner& run,
                });
     };
     for (const auto& location : discover_cache_locations()) {
-        // Do not add an overview row for a base no rule can clean; it would
-        // only ever show zero bytes.
-        if (!has_rules(location.base)) {
+        const bool has_config_logs = location.base == CacheBase::config &&
+            std::ranges::any_of(rules.logs, [&](const auto& rule) {
+                const auto relative = rule.root.lexically_relative(location.path.lexically_normal());
+                return rule.user_config && !relative.empty() && *relative.begin() != "..";
+            });
+        if (!has_rules(location.base) && !has_config_logs) {
             continue;
         }
         const bool mixed_root = location.base != CacheBase::cache;

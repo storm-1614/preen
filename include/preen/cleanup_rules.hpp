@@ -57,6 +57,7 @@ struct LogFileRule {
     bool has_zone = false;
     bool user_config = false;
     std::optional<unsigned> retention_days;
+    bool clipse_orphan_images = false;
 };
 
 struct CleanupRules {

@@ -1,6 +1,7 @@
 #include "preen/log_cleanup.hpp"
 #include "preen/i18n.hpp"
 #include "preen/process.hpp"
+#include "clipse_images.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -42,6 +43,10 @@ bool compressed_log(const fs::path& path) {
 
 bool escapes_root(const fs::path& relative) {
     return relative.empty() || *relative.begin() == "..";
+}
+
+bool config_rule_matches_folder(const LogFileRule& rule, const fs::path& folder) {
+    return rule.user_config && !folder.empty() && rule.root == folder;
 }
 
 #if defined(__GLIBC__)
@@ -366,6 +371,13 @@ bool log_file_matches_rule(const LogFileRule& rule, const fs::path& path, std::s
     return true;
 }
 
+bool has_config_log_rules(const fs::path& folder) {
+    const auto normalized = folder.lexically_normal();
+    return std::ranges::any_of(default_cleanup_rules().logs, [&](const auto& rule) {
+        return config_rule_matches_folder(rule, normalized);
+    });
+}
+
 LogPlan preview_logs(LogPolicy policy, std::time_t now) {
     return preview_logs(default_cleanup_rules(), policy, now);
 }
@@ -377,16 +389,26 @@ LogPlan preview_logs(const CleanupRules& rules, LogPolicy policy, std::time_t no
         plan.error = tr("log.bad_days");
         return plan;
     }
-    if (rules.logs.empty()) {
-        plan.error = tr("log.no_rules");
-        return plan;
-    }
 
+    const auto folder = policy.config_folder.lexically_normal();
+    const bool system_logs = folder.empty();
+    plan.adjustable_retention = system_logs;
     std::map<fs::path, std::vector<const LogFileRule*>> by_root;
     for (const auto& rule : rules.logs) {
-        if (!rule.root.empty()) {
+        if (system_logs ? !rule.user_config : config_rule_matches_folder(rule, folder)) {
             by_root[rule.root].push_back(&rule);
+            plan.adjustable_retention |= !rule.retention_days.has_value();
+            if (rule.clipse_orphan_images && rule.user_config && rule.retention_days &&
+                !plan.clipse_images) {
+                plan.clipse_images = preview_clipse_images(rule.root, *rule.retention_days, now);
+                plan.total_bytes += plan.clipse_images->bytes;
+                plan.estimated_bytes += plan.clipse_images->bytes;
+            }
         }
+    }
+    if (by_root.empty()) {
+        plan.error = tr("log.no_rules");
+        return plan;
     }
 
     std::map<fs::path, LogFile> found;
@@ -592,7 +614,7 @@ LogCleanupReport clean_logs(const LogPlan& confirmed, const LogRunner& run, std:
     for (const auto& file : confirmed.files) {
         report.before_bytes += file.bytes;
     }
-    if (confirmed.estimated_bytes == 0) {
+    if (confirmed.estimated_bytes == 0 && confirmed.image_count() == 0) {
         report.after_bytes = report.before_bytes;
         report.state = LogCleanupState::nothing_to_do;
         return report;
@@ -659,13 +681,39 @@ LogCleanupReport clean_logs(const LogPlan& confirmed, const LogRunner& run, std:
     for (const auto& file : confirmed.files) {
         after_bytes += size_of_file(file.path);
     }
+    if (confirmed.image_count() != 0) {
+        const auto& images = *confirmed.clipse_images;
+        std::string image_error;
+        const auto outcomes = clean_clipse_images(confirmed.policy.config_folder, images, now, image_error);
+        std::map<fs::path, std::uint64_t> bytes_by_name;
+        for (const auto index : images.eligible) {
+            const auto& candidate = images.files.candidates()[index];
+            bytes_by_name.emplace(candidate.relative_path, candidate.estimated_bytes);
+        }
+        std::uint64_t freed = 0;
+        for (const auto& outcome : outcomes) {
+            if (outcome.state == CleanupState::removed) {
+                ++report.removed_images;
+                freed += bytes_by_name.at(outcome.relative_path);
+            } else if (outcome.state == CleanupState::failed && image_error.empty()) {
+                image_error = trf("log.clipboard_image_failed", outcome.relative_path.native(),
+                                  outcome.error.message());
+            }
+        }
+        if (first_error.empty()) {
+            first_error = std::move(image_error);
+        }
+        report.skipped_files += images.eligible.size() - report.removed_images;
+        report.before_bytes += images.bytes;
+        after_bytes += images.bytes - freed;
+    }
     report.after_bytes = after_bytes;
     report.removed_bytes = report.before_bytes > report.after_bytes ?
                                report.before_bytes - report.after_bytes : 0;
     report.error = std::move(first_error);
     if (!report.error.empty()) {
         report.state = LogCleanupState::failed;
-    } else if (report.truncated_files != 0) {
+    } else if (report.truncated_files != 0 || report.removed_images != 0) {
         report.state = LogCleanupState::completed;
     } else {
         report.state = LogCleanupState::nothing_to_do;

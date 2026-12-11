@@ -217,7 +217,8 @@ bool supported_timestamp_format(std::string_view format) {
 
 LogFileRule parse_log_rule(const toml::table& table, const fs::path& source) {
     check_keys(table, source, {"version", "type", "id", "label", "root", "files", "timestamp",
-                               "timestamp_format", "labels", "base", "retention_days"});
+                               "timestamp_format", "labels", "base", "retention_days",
+                               "clipse_orphan_images"});
     LogFileRule rule;
     rule.id = string_field(table, source, "id");
     rule.label = localized_label(table, source);
@@ -239,6 +240,13 @@ LogFileRule parse_log_rule(const toml::table& table, const fs::path& source) {
             invalid(source, trf("rules.log_retention", LogFileRule::max_retention_days));
         }
         rule.retention_days = static_cast<unsigned>(*days);
+    }
+    if (const auto field = table["clipse_orphan_images"]; field) {
+        const auto enabled = field.value_exact<bool>();
+        if (!enabled || (*enabled && (!rule.user_config || !rule.retention_days))) {
+            invalid(source, tr("rules.clipse_orphan_images"));
+        }
+        rule.clipse_orphan_images = *enabled;
     }
     rule.files = parse_log_files(table, source);
     rule.timestamp = checked_regex(string_field(table, source, "timestamp"), source, "timestamp");

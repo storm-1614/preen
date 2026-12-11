@@ -1,4 +1,5 @@
 #include "preen/cleanup_rules.hpp"
+#include "preen/app_cleanup.hpp"
 #include "preen/log_cleanup.hpp"
 
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace {
@@ -321,17 +323,23 @@ retention_days = 3
     write_file(fixture.log, other);
 
     for (const unsigned days : {1U, 30U}) {
-        const auto plan = preview_logs(rules, {days}, now);
-        require(plan.error.empty() && plan.files.size() == 2, "both log rules must match");
+        const auto plan = preview_logs(rules, {days, clipse}, now);
+        require(plan.error.empty() && plan.files.size() == 1 && !plan.adjustable_retention,
+                "the fixed-retention folder must list only its logs");
         require(plan.files[0].path == log && plan.files[0].reclaimable_bytes == old.size(),
                 "user log must use 3 days regardless of default retention");
-        require(plan.files[1].path == fixture.log &&
-                    plan.files[1].reclaimable_bytes == (days == 1 ? other.size() : 0),
-                "the absolute-root log must still use default retention");
+        const auto system = preview_logs(rules, {days}, now);
+        require(system.error.empty() && system.files.size() == 1 && system.adjustable_retention &&
+                    system.files[0].path == fixture.log &&
+                    system.files[0].reclaimable_bytes == (days == 1 ? other.size() : 0),
+                "system preview must use default retention and omit application logs");
         require(read_file(log) == old + retained, "preview must leave user log untouched");
     }
 
-    const auto plan = preview_logs(rules, {30}, now);
+    const auto parent = preview_logs(rules, {30, config}, now);
+    require(parent.files.empty() && !parent.error.empty(),
+            "a config parent folder must not include descendant log rules");
+    const auto plan = preview_logs(rules, {30, clipse}, now);
     if (geteuid() != 0) {
         require(chmod(log.c_str(), 0444) == 0, "cannot make user log read-only");
         const auto denied = clean_logs(plan, [](auto, bool) -> CommandOutput {
@@ -351,6 +359,59 @@ retention_days = 3
             "cleanup must retain the cutoff entry, newer entries, and other files");
 }
 
+void test_clipse_orphan_images() {
+    Fixture fixture;
+    const auto now = utc(2024, 6, 10);
+    const auto folder = fixture.root / "clipse";
+    const auto images = folder / "tmp_files";
+    const auto history = folder / "clipboard_history.json";
+    fs::create_directories(images);
+    write_file(folder / "config.json", "{}");
+    write_file(history, R"({"clipboardHistory":[{"filePath":"tmp_files/linked.png","pinned":true}]})");
+    const auto create_image = [&](const char* name, std::time_t modified) {
+        const auto path = images / name;
+        write_file(path, "fixture image\n");
+        const timespec times[] = {{0, UTIME_OMIT}, {modified, 0}};
+        require(utimensat(AT_FDCWD, path.c_str(), times, 0) == 0, "cannot set image mtime");
+    };
+    const auto cutoff = utc(2024, 6, 7);
+    create_image("linked.png", cutoff - 1);
+    create_image("newly-linked.jpg", cutoff - 1);
+    create_image("orphan.jpeg", cutoff - 1);
+    create_image("at-cutoff.png", cutoff);
+    create_image("notes.txt", cutoff - 1);
+    fs::create_symlink(images / "linked.png", images / "link.png");
+    CleanupRules rules{};
+    LogFileRule rule;
+    rule.root = folder;
+    rule.user_config = true;
+    rule.retention_days = 3;
+    rule.clipse_orphan_images = true;
+    rules.logs.push_back(std::move(rule));
+    const auto plan = preview_logs(rules, {30, folder}, now);
+    require(plan.error.empty() && plan.files.empty() && plan.image_count() == 2,
+            "only the two old unreferenced regular images must be eligible");
+    write_file(history, R"({"clipboardHistory":[{"value":"missing path"}]})");
+    const auto invalid = preview_logs(rules, {30, folder}, now);
+    require(invalid.image_count() == 0 && !invalid.clipse_images->error.empty(),
+            "invalid history must never be treated as an empty history");
+    const std::string updated = R"({"clipboardHistory":[{"filePath":"linked.png"},{"filePath":"newly-linked.jpg"}]})";
+    write_file(history, updated);
+    const auto report = clean_logs(plan, {}, now);
+    if (app_is_running({"clipse"})) {
+        require(report.removed_images == 0 && !report.error.empty(),
+                "image cleanup must skip all files while Clipse is running");
+        return;
+    }
+    require(report.state == LogCleanupState::completed && report.removed_images == 1,
+            "confirmed cleanup must recheck references and remove only the remaining orphan");
+    require(!fs::exists(images / "orphan.jpeg") && fs::exists(images / "newly-linked.jpg") &&
+                fs::exists(images / "linked.png") && fs::exists(images / "at-cutoff.png") &&
+                fs::exists(images / "notes.txt") && fs::is_symlink(images / "link.png") &&
+                read_file(history) == updated,
+            "cleanup must preserve references, recent files, other file types, and history");
+}
+
 }  // namespace
 
 int main() {
@@ -368,6 +429,7 @@ int main() {
         test_path_safety();
         test_compressed_and_unmatched();
         test_user_config_retention();
+        test_clipse_orphan_images();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -8,6 +8,7 @@ files = ['clipse\.log']
 timestamp = '^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) '
 timestamp_format = "%Y/%m/%d %H:%M:%S"
 retention_days = 3
+clipse_orphan_images = true
 
 [labels]
 zh = "Clipse 日志"

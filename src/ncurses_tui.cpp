@@ -184,9 +184,21 @@ private:
                    fs::path{};
     }
 
+    [[nodiscard]] bool can_clean_config_logs() const {
+        const auto& source = sources_[source_];
+        return source.category == DiskCategory::application_cache &&
+               source.cache_base == preen::CacheBase::config && preen::has_config_log_rules(root_);
+    }
+
     void open_cleanup(bool select_entry) {
         const auto& source = sources_[source_];
         if (source.category == DiskCategory::application_cache) {
+            if (!select_entry && can_clean_config_logs()) {
+                if (preen::terminal::show_log_cleanup(preen::run_log_command, root_)) {
+                    start_scan(root_);
+                }
+                return;
+            }
             fs::path focus;
             if (!issues_visible_ && !result_.entries.empty()) {
                 focus = cleanup_path(result_.entries[selection_].name);
@@ -274,7 +286,7 @@ private:
             }
             std::string hint;
             if (sources_[source_].category == DiskCategory::application_cache) {
-                hint = tr("scan.cache_hint");
+                hint = tr(can_clean_config_logs() ? "scan.config_log_hint" : "scan.cache_hint");
             } else if (sources_[source_].category == DiskCategory::trash) {
                 hint = tr("trash.open_hint");
             } else if (sources_[source_].category == DiskCategory::package_cache) {

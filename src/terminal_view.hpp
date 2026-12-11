@@ -105,7 +105,8 @@ void show_app_cleanup();
     const JournalRunner& journal_runner = run_journal_command,
     const LogRunner& log_runner = run_log_command);
 
-[[nodiscard]] bool show_log_cleanup(const LogRunner& runner = run_log_command);
+[[nodiscard]] bool show_log_cleanup(const LogRunner& runner = run_log_command,
+                                    const std::filesystem::path& config_folder = {});
 
 [[nodiscard]] std::optional<std::filesystem::path> select_trash_root(
     std::span<const TrashRoot> roots);
