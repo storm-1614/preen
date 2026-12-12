@@ -25,6 +25,9 @@ CommandOutput run_process(std::span<const std::string> arguments, bool interacti
     if (arguments.empty()) {
         return {-1, "missing command"};
     }
+    if (interactive && terminal_launcher) {
+        return terminal_launcher(arguments, environment);
+    }
     std::vector<char*> argv;
     for (const auto& argument : arguments) {
         argv.push_back(const_cast<char*>(argument.c_str()));

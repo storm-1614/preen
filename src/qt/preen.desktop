@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Preen
+Name[zh_CN]=Preen 理羽
+GenericName=Disk Cleaner
+GenericName[zh_CN]=磁盘清理
+Exec=preen-qt
+Icon=preen
+Terminal=false
+Categories=System;Utility;Filesystem;

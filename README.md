@@ -1,10 +1,50 @@
 # preen · 理羽
 
-preen is a Linux terminal tool for finding what takes up disk space and cleaning selected caches and trashed files. Browse storage by category, drill down to individual files, and review the cleanup plan before applying it.
+preen is a Linux desktop and terminal tool for finding what takes up disk space and cleaning selected caches and trashed files. Browse storage by category, drill down to individual files, and review the cleanup plan before applying it.
 
-理羽是一款 Linux 终端磁盘清理工具。你可以按类别查看占用，展开到具体文件，再勾选要清理的内容。界面默认英文，支持简体中文。
+理羽是一款 Linux 桌面和终端磁盘清理工具。你可以按类别查看占用，展开到具体文件，再勾选要清理的内容。界面默认英文，支持简体中文。
 
 ![](./img/overview.png)  
+
+## Qt 6 桌面版 · 0.7.0-alpha
+
+| 入口 | 用途 |
+| --- | --- |
+| `preen-qt [目录]` | Qt 桌面版。默认显示存储概览，指定目录时直接进入磁盘浏览。 |
+| `preen [目录]` | 终端版。保留 FTXUI 和 ncurses 两种界面。 |
+| `preen-scan <目录>` | 只读统计目录占用，按字节输出。 |
+
+![Preen Qt 6 存储概览](img/qt-overview.png)
+
+安装 Qt 6 Widgets 和 Concurrent 后，CMake 会自动构建桌面版。Arch 使用 `qt6-base` 和 `qt6-svg`，Debian 和 Ubuntu 使用 `qt6-base-dev` 和 `libqt6svg6`。SVG 支持用于显示图标。其余依赖见下方构建说明。未找到 Qt 时会跳过桌面目标。只需要终端版时可使用 `-DPREEN_QT=OFF`。
+
+```sh
+cmake -S . -B build -G Ninja -DPREEN_QT=ON
+cmake --build build
+./build/preen-qt --version
+PREEN_LANG=zh-CN ./build/preen-qt
+./build/preen-qt --theme=dark "$HOME/Downloads"
+```
+
+概览按类别显示磁盘占用。展开分组查看各位置，双击具体位置可只读浏览目录，点击“管理”进入相应清理页面。在侧栏可直接打开特定软件、已安装软件、大文件和回收站。勾选后先核对清理计划，确认才会执行。按 F1 查看快捷键。桌面和终端共用配置，语言和规则更改在重启后生效。
+
+![应用缓存目录树与部分勾选状态](img/qt-tree.png)
+
+目录树会汇总子项大小。展开文件夹可逐项勾选，半选状态表示只选中了部分子项。筛选应用缓存时，勾选父目录只会改变匹配项，先前选中的其他项目仍保留在清理计划里。按整目录清理的规则可双击只读查看内容。磁盘浏览按需加载子目录，搜索范围为已加载的内容。
+
+![深色模式下的代码预览](img/qt-preview.png)
+
+在磁盘浏览中，单击文件可以预览，双击文件或点击“打开”可交给系统默认应用。预览和属性分别显示，文本最多读取前 64 KiB，支持行号、高亮和自动换行。双击目录会展开或折叠。双击可执行文件或桌面启动器时会额外询问。回收站仍显示原位置等详情，受保护的应用数据不提供直接打开入口。
+
+请用普通用户启动。系统缓存、受保护日志和软件包操作沿用现有权限检查及命令，需要交互时会打开系统终端。支持 Konsole、GNOME Terminal、Kitty、XTerm、Alacritty、Xfce Terminal 和系统的 x-terminal-emulator。安装后可从桌面应用菜单打开理羽。
+
+| 桌面快捷键 | 操作 |
+| --- | --- |
+| `Ctrl+F` | 聚焦当前页的搜索框 |
+| `F3` / `Shift+F3` | 前往下一个或上一个可见项目 |
+| `Space` | 切换勾选 |
+| `Ctrl+,` | 打开设置 |
+| `F1` | 查看快捷键 |
 
 ## Features
 
@@ -21,7 +61,9 @@ preen is a Linux terminal tool for finding what takes up disk space and cleaning
 
 ## Build and run
 
-The source build supports Arch Linux, Debian 13, and Ubuntu 24.04 LTS or later. It requires a C++20 compiler and standard library with `std::format`, CMake, Ninja, pkg-config, ncursesw, sqlite, and toml++. The default FTXUI build also needs network access at configure time unless an installed FTXUI 6.1 package is found; pass `-DPREEN_FTXUI=OFF` for an offline ncurses-only build.
+CMake builds `preen-qt` when it finds Qt 6 Widgets and Concurrent. Install `qt6-base` and `qt6-svg` on Arch, or `qt6-base-dev` and `libqt6svg6` on Debian and Ubuntu. Use `-DPREEN_QT=OFF` to skip the desktop frontend. The desktop and terminal binaries share settings, cleanup rules and the version string.
+
+The source build supports Arch Linux, Debian 13, and Ubuntu 24.04 LTS or later. It requires a C++20 compiler and standard library with `std::format`, CMake, Ninja, pkg-config, ncursesw, sqlite, and toml++. The default FTXUI build also needs network access at configure time unless an installed FTXUI 6.1 package is found; pass `-DPREEN_FTXUI=OFF` to build without fetching FTXUI.
 
 On Arch Linux, install the build dependencies:
 
@@ -48,6 +90,7 @@ cmake -S . -B build -G Ninja \
   -DPREEN_DATA_DIR=/usr/local/share/preen
 cmake --build build
 ./build/preen
+./build/preen-qt  # when Qt was detected
 
 # Optional: install the binaries, privileged helpers, rules, and translations.
 sudo cmake --install build
@@ -154,7 +197,7 @@ yellow star banner links
 [github.com/storm-1614/preen](https://github.com/storm-1614/preen) — if preen
 saves you some disk space, a star helps other people find it.
 
-Selecting a folder selects only files matched by a cleanup rule. For application caches, preen checks file identity again before deletion and reports removed, skipped, and failed items. `/var/cache` is shown for measurement only because it is system-owned; Pacman's package cache is cleaned through `paccache`, and other system caches should be handled by their package manager or an administrator. Package cache previews are checked again before execution. A changed preview requires another confirmation.
+Selecting a folder selects only files matched by a cleanup rule. For application caches, preen checks file identity again before deletion and reports removed, skipped, and failed items. System cache cleanup is limited to the [allowlisted directories](#system-caches). Pacman uses `paccache` for package archives. Package cache previews are checked again before execution. A changed preview requires another confirmation.
 
 ### Specific software
 
@@ -223,7 +266,7 @@ frontend = "ftxui"      # optional; ftxui or ncurses
 rules = ["desktop-thumbnails", "yay-build-dirs"]  # optional; empty enables all rules
 ```
 
-The theme picker writes the selected theme back to this file when you press
+The `frontend` setting chooses the terminal frontend. Launch `preen-qt` directly for the desktop UI. The terminal theme picker writes the selected theme back to this file when you press
 `s`. Language, frontend, and enabled rule IDs can be edited here; restart preen
 after changing them.
 
@@ -231,7 +274,7 @@ after changing them.
 
 - [Cleanup rules](rules/README.md) describes the TOML format. Set `PREEN_RULES_DIR` to use a different rule directory.
 - [Translations](i18n/README.md) explains how to add a language or translate a rule label.
-- [Architecture](ARCHITECTURE.md) describes the shared core and plans for the GUI, the authorization helper, and Arch packaging.
+- [Architecture](ARCHITECTURE.md) describes the shared core, the Qt frontend, and how interactive commands reach a terminal.
 
 Run the test suite with:
 
@@ -239,13 +282,14 @@ Run the test suite with:
 ctest --test-dir build --output-on-failure
 ```
 
-Install Python to enable the pseudo-terminal interaction tests. The tests use temporary fixtures and simulated authorization. CMake generates `build/compile_commands.json` for clangd.
+With Qt enabled, `ctest --test-dir build -R qt_frontend --output-on-failure` runs the desktop smoke test offscreen. It uses a temporary home and intercepts file-open requests. Install Python to enable the pseudo-terminal interaction tests. The tests use temporary fixtures and simulated authorization. CMake generates `build/compile_commands.json` for clangd.
 
 ## TODO
 
 - [x] Report installed software disk usage and show candidates for disuse when usage evidence is available.
 - [x] Add large-file discovery with size-ranked results and path filters.
-- [ ] Add a Qt GUI with a Filelight-style interactive disk usage view.
+- [x] Add a Qt 6 desktop frontend with a storage overview, tree selection, file previews and MIME-based opening.
+- [ ] Add an interactive radial disk usage view.
 - [x] Broaden application and development cache coverage.
 - [x] Add a journald retention policy for system logs.
 - [x] Add rule-based in-place truncation of old lines in `/var/log` files.
@@ -256,16 +300,16 @@ Install Python to enable the pseudo-terminal interaction tests. The tests use te
 - [x] Add `/` filtering, `n` / `N` match jumps, and `s` sorting to the directory, application cache, and Pacman lists.
 - [x] Persist theme, language, default frontend, and enabled rules in XDG config; add a theme picker and an `auto` theme.
 - [x] Add a side detail pane with path, size, mtime, type, and matching rule metadata.
-- [ ] Add previews for more formats (WebP, GIF, PDF) and terminal image protocols (Kitty, Sixel), plus scrolling in long text previews.
-- [ ] Add per-item confirmation exclusions, report export, copy-path, free-space delta, and typed confirmation for large deletions.
+- [ ] Extend terminal previews with more formats, image protocols and text scrolling.
+- [ ] Add per-item confirmation exclusions, report export, free-space delta, and typed confirmation for large deletions.
 - [ ] Add ASCII icon and no-color modes, long-path elision or horizontal scrolling, and a compact small-terminal layout.
-- [ ] Add mouse support for click selection, wheel scrolling, double-click open, and confirmation actions.
+- [ ] Add terminal mouse support for click selection, wheel scrolling, double-click open, and confirmation actions.
 - [ ] Add range selection, cross-directory selection persistence, a command palette, and configurable keymaps.
 - [ ] Add context-sensitive help and search within the help page.
 - [ ] Add Pacman version and architecture columns plus a selected-package summary.
 - [ ] Add trash per-volume filtering and sorting, and restore conflict handling.
 - [ ] Add journal file-level selection and date range selection.
-- [ ] Add large-file grouping by directory, excluded paths, and open-containing-directory actions.
+- [ ] Group large files by directory in the TUI and add exclusion and open-containing-directory actions.
 - [ ] Add ANSI/screen snapshot tests across themes, narrow terminals, long paths, and CJK widths.
 - [ ] Cache entry type metadata to avoid per-frame `stat` calls and reduce list rendering cost.
 - [ ] Add a restricted authorization helper for system cleanup and package preen for Arch Linux.

@@ -1,5 +1,7 @@
 # Arch Linux packaging
 
+> 当前配方固定在 `v0.5.0`。如需 `0.7.0-alpha` 的 Qt 桌面版，请按[项目构建说明](../../README.md#build-and-run)从当前源码构建。
+
 Build and install the package from this directory:
 
 ```sh

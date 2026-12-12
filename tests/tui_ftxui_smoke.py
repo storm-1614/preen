@@ -955,6 +955,9 @@ def main():
     mode = sys.argv[2]
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        # Keep local desktop preferences out of tests for the built-in defaults.
+        os.environ["PREEN_CONFIG"] = str(root / "test-config.toml")
+        os.environ.pop("PREEN_THEME", None)
         if mode == "navigation":
             (root / "nested").mkdir()
             (root / "nested" / "only-here").write_bytes(b"x" * 32768)

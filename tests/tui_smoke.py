@@ -69,6 +69,7 @@ def main():
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
             environment = {**os.environ, "TERM": "xterm", "LC_ALL": "C.UTF-8", "XDG_CACHE_HOME": str(root)}
+            environment["PREEN_CONFIG"] = str(root / "test-config.toml")
             if mode == "language_fallback":
                 environment["PREEN_LANG"] = "zz-ZZ"
             elif english:
