@@ -1,57 +1,38 @@
-# preen · 理羽
+# preen
 
-preen is a Linux desktop and terminal tool for finding what takes up disk space and cleaning selected caches and trashed files. Browse storage by category, drill down to individual files, and review the cleanup plan before applying it.
+preen is a Linux disk cleaner for the terminal and desktop. See where your space goes, inspect individual files, and review what will be removed before you confirm.
 
-理羽是一款 Linux 桌面和终端磁盘清理工具。你可以按类别查看占用，展开到具体文件，再勾选要清理的内容。界面默认英文，支持简体中文。
+**0.7.0-alpha** adds a Qt 6 desktop app alongside the FTXUI and ncurses terminal interfaces. All three share cleanup rules and settings. English is the default language, and Simplified Chinese is also available.
 
-![](./img/overview.png)  
+[Build and run](#build-and-run) · [Desktop guide](#using-the-qt-6-desktop-app) · [Terminal guide](#using-the-tui) · [Settings](#settings)
 
-## Qt 6 桌面版 · 0.7.0-alpha
+## Frontends
 
-| 入口 | 用途 |
+### FTXUI terminal
+
+Run `preen` for the keyboard-driven storage overview. Press `Enter` to explore a category, `Space` to select items, and `F1` for shortcuts.
+
+![FTXUI storage overview showing disk usage by category and keyboard shortcuts](img/overview.png)
+
+### Qt 6 desktop
+
+Run `preen-qt` to see available space on your home volume. Expand a category to see its locations, then choose **Manage** to review cleanup options.
+
+![Qt 6 storage overview showing home volume usage and expandable storage categories](img/qt-overview.png)
+
+| Command | Purpose |
 | --- | --- |
-| `preen-qt [目录]` | Qt 桌面版。默认显示存储概览，指定目录时直接进入磁盘浏览。 |
-| `preen [目录]` | 终端版。保留 FTXUI 和 ncurses 两种界面。 |
-| `preen-scan <目录>` | 只读统计目录占用，按字节输出。 |
-
-![Preen Qt 6 存储概览](img/qt-overview.png)
-
-安装 Qt 6 Widgets 和 Concurrent 后，CMake 会自动构建桌面版。Arch 使用 `qt6-base` 和 `qt6-svg`，Debian 和 Ubuntu 使用 `qt6-base-dev` 和 `libqt6svg6`。SVG 支持用于显示图标。其余依赖见下方构建说明。未找到 Qt 时会跳过桌面目标。只需要终端版时可使用 `-DPREEN_QT=OFF`。
-
-```sh
-cmake -S . -B build -G Ninja -DPREEN_QT=ON
-cmake --build build
-./build/preen-qt --version
-PREEN_LANG=zh-CN ./build/preen-qt
-./build/preen-qt --theme=dark "$HOME/Downloads"
-```
-
-概览按类别显示磁盘占用。展开分组查看各位置，双击具体位置可只读浏览目录，点击“管理”进入相应清理页面。在侧栏可直接打开特定软件、已安装软件、大文件和回收站。勾选后先核对清理计划，确认才会执行。按 F1 查看快捷键。桌面和终端共用配置，语言和规则更改在重启后生效。
-
-![应用缓存目录树与部分勾选状态](img/qt-tree.png)
-
-目录树会汇总子项大小。展开文件夹可逐项勾选，半选状态表示只选中了部分子项。筛选应用缓存时，勾选父目录只会改变匹配项，先前选中的其他项目仍保留在清理计划里。按整目录清理的规则可双击只读查看内容。磁盘浏览按需加载子目录，搜索范围为已加载的内容。
-
-![深色模式下的代码预览](img/qt-preview.png)
-
-在磁盘浏览中，单击文件可以预览，双击文件或点击“打开”可交给系统默认应用。预览和属性分别显示，文本最多读取前 64 KiB，支持行号、高亮和自动换行。双击目录会展开或折叠。双击可执行文件或桌面启动器时会额外询问。回收站仍显示原位置等详情，受保护的应用数据不提供直接打开入口。
-
-请用普通用户启动。系统缓存、受保护日志和软件包操作沿用现有权限检查及命令，需要交互时会打开系统终端。支持 Konsole、GNOME Terminal、Kitty、XTerm、Alacritty、Xfce Terminal 和系统的 x-terminal-emulator。安装后可从桌面应用菜单打开理羽。
-
-| 桌面快捷键 | 操作 |
-| --- | --- |
-| `Ctrl+F` | 聚焦当前页的搜索框 |
-| `F3` / `Shift+F3` | 前往下一个或上一个可见项目 |
-| `Space` | 切换勾选 |
-| `Ctrl+,` | 打开设置 |
-| `F1` | 查看快捷键 |
+| `preen [directory]` | Start the terminal interface, optionally in a directory. |
+| `preen --ui=ncurses` | Use the original ncurses interface. |
+| `preen-qt [directory]` | Start the desktop app or open a directory in Disk explorer. |
+| `preen-scan <directory>` | Print a read-only disk usage report in bytes. |
 
 ## Features
 
 - **Storage overview.** Browse application caches in `~/.cache`, `~/.local/share`, `~/.config`, and `~/.var/app`, specific-software data, Pacman and APT package caches, system caches under `/var/cache`, system logs, disk temporary files, your trash on every mounted volume, and a large-file finder. Temporary-file results are read-only; system cache cleanup is limited to a privileged whitelist.
-- **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash. A SQLite index makes reopening the finder and changing the threshold or filter instant; the index is loaded into memory on first use and kept until preen exits, while SQLite remains the durable store. Press `r` to refresh it.
+- **Large-file discovery and trash.** Open **Large files** from the overview to find files above a size threshold under your home directory, ranked by allocated space, with path filters, file details, selection, and confirmed moves to the home trash. A SQLite index makes reopening the finder and changing the threshold or filter instant; the index is loaded into memory on first use and kept until preen exits, while SQLite remains the durable store. Press `r` in the terminal or choose **Refresh** on the desktop to update the index.
 - **Application cache cleanup.** Select individual files, a folder's matching candidates, or a whole build directory. Built-in rules cover browser caches, package and build tool caches, model caches, desktop and graphics caches, and Yay/Paru build directories (keeping `PKGBUILD`). Cache rules are not limited to `~/.cache`: Chromium-family and Electron apps often keep regenerable caches under `~/.config`, and Flatpak apps under `~/.var/app`. Data and config roots are measured by rule-matched cache candidates only, never as whole directories.
-- **Specific software cleanup.** Open **Specific software** to clean local data for chat applications such as QQ and WeChat, plus regenerable caches for tools such as Codex. Chat history databases, chat images/video/voice/files, caches, and logs are listed separately with their measured sizes, selected with `Space`, reviewed with `d`, and deleted after `y`. Applications that declare processes (QQ, WeChat, Telegram, Discord, Slack) must be closed; preen refuses to delete their data while they are running. Codex's cache is rebuilt on demand and can be cleaned while Codex runs. Chat history and media cannot be recovered after deletion.
+- **Specific software cleanup.** Open **App data** on the desktop or **Specific software** in the terminal to clean local data for chat applications such as QQ and WeChat, plus regenerable caches for tools such as Codex. Chat history databases, chat images/video/voice/files, caches, and logs are listed separately with their measured sizes. In the terminal, select with `Space`, review with `d`, and confirm with `y`. Applications that declare processes (QQ, WeChat, Telegram, Discord, Slack) must be closed; preen refuses to delete their data while they are running. Codex's cache is rebuilt on demand and can be cleaned while Codex runs. Chat history and media cannot be recovered after deletion.
 - **Pacman cache cleanup.** Select packages by name and adjust how many recent versions to retain. The default is three per package, architecture, and configured cache directory. preen uses `paccache` to preview and apply the selected policy. [paccache manual](https://man.archlinux.org/man/paccache.8)
 - **APT cache cleanup.** Preview downloaded archives and clear the default APT download cache through `apt-get clean`. [apt-get manual](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
 - **Installed software and disuse candidates.** Browse manually installed Pacman or APT packages, their size, and the latest access time found on usage-relevant files. Review candidates before authorizing removal of the selected packages.
@@ -114,6 +95,40 @@ PREEN_LANG=zh-CN ./build/preen
 the interface, reading the user configuration, or loading a translation. The
 version and prerelease suffix are defined in `CMakeLists.txt`. Local builds also record the short
 Git revision for the About page.
+
+## Using the Qt 6 desktop app
+
+Launch preen as your regular user from the application menu or the build directory.
+
+```sh
+./build/preen-qt
+./build/preen-qt --theme=dark "$HOME/Downloads"
+./build/preen-qt --version
+```
+
+### Review a cleanup
+
+In **App caches**, expand a folder to inspect its contents. A partially checked box means only some descendants are selected. With a filter active, checking a folder affects only matching items. Earlier selections remain in the plan, even when hidden by the filter. Choose **Review cleanup** to check the full list before confirming.
+
+![Qt app cache tree with one thumbnail folder selected and its parent partially checked](img/qt-tree.png)
+
+Some rules clean a whole directory as a unit. Double-click it to inspect its contents in a read-only view. For operations that require authorization, preen opens a terminal for the system prompt. Supported terminals include Konsole, GNOME Terminal, Kitty, XTerm, Alacritty, Xfce Terminal, and the system `x-terminal-emulator`.
+
+### Inspect and open files
+
+In **Disk explorer**, double-click folders to expand or collapse them. Search covers the folders loaded so far. Select a file to preview an image or the first 64 KiB of UTF-8 text. Code previews include line numbers, syntax highlighting, and optional word wrap. The **Properties** tab shows the full path, size, modification time, owner, and permissions.
+
+![Qt Disk explorer in dark mode with a JavaScript file open in the syntax-highlighted preview](img/qt-preview.png)
+
+Double-click a file or choose **Open** to use the default application for its MIME type. Executables and desktop launchers require confirmation. Trash entries open a details dialog, and protected app data cannot be opened from the cleanup list.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+F` | Focus the search field on the current page |
+| `F3` / `Shift+F3` | Move to the next or previous visible item |
+| `Space` | Toggle a checkbox |
+| `Ctrl+,` | Open settings |
+| `F1` | Show keyboard shortcuts |
 
 ## Using the TUI
 
@@ -207,7 +222,7 @@ Press `l` or `Enter` on a row to open its **files by time** view. Files are orde
 
 QQ and WeChat message databases are encrypted. preen lists their files with modification times and age buckets but cannot read message text or delete individual messages. Use the chat-history row's directory-level cleanup to remove the whole local message store, or export chat records from the application and place the plaintext export in an app data directory to preview it. Application configuration, login state, and session partitions are not included in the built-in rules.
 
-For applications whose rules declare processes, preen checks the process before confirming and again before deleting; if QQ or WeChat is running, nothing is removed. Codex's cache rule declares no process and stays available while Codex runs. Chat history and chat media are permanently deleted at the row level and cannot be recovered. New applications or changed data paths can be added in `rules/apps/*.toml`; see the [application data rule format](rules/README.md#特定软件数据).
+For applications whose rules declare processes, preen checks the process before confirming and again before deleting; if QQ or WeChat is running, nothing is removed. Codex's cache rule declares no process and stays available while Codex runs. Chat history and chat media are permanently deleted at the row level and cannot be recovered. New applications or changed data paths can be added in `rules/apps/*.toml`; see the [application data rule format](rules/README.md#%E7%89%B9%E5%AE%9A%E8%BD%AF%E4%BB%B6%E6%95%B0%E6%8D%AE).
 
 ### Large files
 
